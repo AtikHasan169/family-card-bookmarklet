@@ -257,7 +257,7 @@
   // direct GET /captcha + one immediate form capture (first valid
   // wins; direct verify even on form page, programme-empty cannot
   // block captcha), captcha Refresh/Ask Again, popup Stop route.
-  const FC_INJECT_ACTUAL_VERSION = 'v370';
+  const FC_INJECT_ACTUAL_VERSION = 'v373';
   // (v130) Transition shim: this file is always fetched fresh
   // (cache-busted), while bookmarklet.js/sidepanel.js can be a
   // cached older pair whose exact-equality gate expects its own
@@ -18209,6 +18209,110 @@
     return bound;
   }
 
+  // (v4.9.518) Halnagad named stage reporter: panel status and
+  // website pill agree, with tab/stage/elapsed/maximum, ticking
+  // every 1s. No generic auto-starting line may survive a stage.
+  let fcHalStage518 = null;
+  function fcHalTabLabel518(key) {
+    return ({ personal_info: 'ব্যক্তিগত তথ্য (personal_info)',
+      address: 'যোগাযোগ/ঠিকানা (address)',
+      image: 'ছবি ও স্বাক্ষর (image)',
+      family_card_info: 'ফ্যামিলি কার্ড তথ্য (family_card_info)',
+      bank_mfs_info: 'ব্যাংক তথ্য (bank_mfs_info)',
+      eligibility: 'যোগ্যতার অন্যান্য তথ্য (eligibility)',
+      family_members: 'ফ্যামিলি সদস্য (family_members)',
+      cash_usage: 'অর্থ ব্যবহার (cash_usage)',
+      consent: 'সম্মতি (consent)', nominee: 'nominee' })[key]
+      || String(key || 'halnagad');
+  }
+  function fcHalPhotoSlotName518(slot) {
+    return ({ image: 'Applicant photo', signature: 'Signature',
+      house_image: 'House photo' })[slot] || String(slot || 'photo');
+  }
+  function fcHalStageText518(st) {
+    const elapsed = Math.max(0,
+      Math.round((Date.now() - st.at) / 1000));
+    return 'Halnagad ' + st.mode + ': '
+      + (st.tab ? fcHalTabLabel518(st.tab) + ' ' : '')
+      + st.stage + ' — ' + elapsed + 's'
+      + (st.maxSec ? ' (max ' + st.maxSec + 's)' : '')
+      + (st.extra ? ' · ' + st.extra : '') + '…';
+  }
+  function fcHalStageEmit518() {
+    const st = fcHalStage518;
+    if (!st) return;
+    const text = fcHalStageText518(st);
+    try { seqStatusPill(text); } catch (_) {}
+    try {
+      fcDispatchAutofill(st.payload, {
+        version: FC_INJECT_VERSION, success: true,
+        stage477: true, halStage518: true,
+        halTab518: st.tab, halStageName518: st.stage,
+        message: text });
+    } catch (_) {}
+  }
+  function fcHalReport518(payload, mode, tab, stage, maxSec, extra) {
+    if (payload && payload._fcRequestMode) return;
+    if (fcHalStage518 && fcHalStage518.timer) {
+      clearInterval(fcHalStage518.timer);
+    }
+    const modeLabel = mode === 'tab' ? 'Tab Fill'
+      : mode === 'tab-auto' ? 'Tab Auto' : 'Full';
+    fcHalStage518 = { payload: payload || null, mode: modeLabel,
+      tab: tab || '', stage: String(stage || 'working'),
+      maxSec: Number(maxSec) || 0, extra: String(extra || ''),
+      at: Date.now(), timer: null };
+    fcHalStageEmit518();
+    fcHalStage518.timer = setInterval(fcHalStageEmit518, 1000);
+    try {
+      if (fcHalStage518.timer && fcHalStage518.timer.unref) {
+        fcHalStage518.timer.unref();
+      }
+    } catch (_) {}
+  }
+  function fcHalStageExtra518(extra) {
+    if (!fcHalStage518) return;
+    fcHalStage518.extra = String(extra || '');
+    fcHalStageEmit518();
+  }
+  function fcHalStageStop518() {
+    if (fcHalStage518 && fcHalStage518.timer) {
+      clearInterval(fcHalStage518.timer);
+    }
+    fcHalStage518 = null;
+  }
+  // (v4.9.518) Missing-photo preflight: panel bytes or stored
+  // website proof counts; placeholder-only is missing. Extraction
+  // images never count as form photos.
+  function fcHalMissingPhotoSlots518(vm, payload) {
+    const missing = [];
+    const present = [];
+    for (const slot of ['image', 'signature', 'house_image']) {
+      const im = ((payload && payload.images) || [])
+        .find((x) => x && x.slot === slot);
+      const panelBytes = !!(im
+        && !fcIsExtractionPayloadPhoto487(im)
+        && (String(im.dataUrl || '').startsWith('data:')
+          || im.file || im.blob));
+      const hk = (typeof HALNAGAD_PHOTO_KEYS !== 'undefined')
+        ? HALNAGAD_PHOTO_KEYS[slot] : null;
+      const preview = hk && vm ? vm[hk.preview] : null;
+      const dataUrl = hk && vm ? vm[hk.dataUrl] : null;
+      const file = !!(hk && vm && vm[hk.file]);
+      let stored = null;
+      try {
+        stored = (typeof storedMediaPath === 'function')
+          ? storedMediaPath(vm, slot) : null;
+      } catch (_) {}
+      const websiteProof = !!stored || file
+        || !isPlaceholderPhotoValue(preview)
+        || !isPlaceholderPhotoValue(dataUrl);
+      if (panelBytes || websiteProof) present.push(slot);
+      else missing.push(slot);
+    }
+    return { missing, present };
+  }
+
   // (v4.9.513) Captcha-first background gate. Panel dispatches
   // Verification/captcha immediately with _fcGate513; device,
   // offline, Family Checker and benefit results release/fail
@@ -18377,8 +18481,16 @@
           });
         }
         try {
-          seqStatusPill('Filled — waiting to save: background '
-            + 'checks (max 30s)…');
+          if (typeof fcOnHalnagadForm === 'function'
+              && fcOnHalnagadForm(getVueNodes().allVms)) {
+            fcHalReport518(payload, fcAutofillMode428(payload),
+              (fcHalStage518 && fcHalStage518.tab) || '',
+              'waiting save gate (' + (label || 'save') + ')', 30,
+              'device/checker/benefit/photos');
+          } else {
+            seqStatusPill('Filled — waiting to save: background '
+              + 'checks (max 30s)…');
+          }
         } catch (_) {}
         while (fcGate513 === gate && gate.state === 'pending') {
           if (fcAutofillStopped494()) return false;
@@ -19460,11 +19572,81 @@
         .find((k) => k !== 'nominee') || 'consent';
       // (v4.9.515) Next saves the draft: bounded save gate first.
       if (!(await fcWaitSaveGate515(payload, 'tab auto next'))) {
-        const out = { ...(lastDetail || {}),
+        // (v4.9.516) Save gate blocks save/submit, not consent
+        // evaluation: advance navigation-only to consent (no
+        // Next/save click) and evaluate normal consent exact.
+        // Known benefit routes halnagad (normal never ticks);
+        // offline fill failure / user Stop never evaluate.
+        const gate516 = fcGateForPayload513(payload);
+        const gateMsg516 = fcGateFailMessage513(payload);
+        const stopped516 = fcAutofillStopped494();
+        if (stopped516 || (gate516 && gate516.fillFailed515)
+            || (gate516 && gate516.knownBenefit)) {
+          const outcome516 = stopped516
+            ? 'Consent: not reached — stopped by user'
+            : gate516 && gate516.knownBenefit
+              ? 'Consent: normal consent not ticked — benefit '
+                + 'known, halnagad route decides consent'
+              : 'Consent: not reached — offline reference data '
+                + 'stopped filling before consent';
+          const out = { ...(lastDetail || {}),
+            version: FC_INJECT_VERSION, success: false,
+            autofillMode428: 'tab-auto', tabKey428: info.key,
+            gathered458, earlyDraft465,
+            saveGateBlocked516: true,
+            consent: stopped516 ? 'not-reached'
+              : gate516 && gate516.knownBenefit
+                ? 'halnagad-routed' : 'not-reached',
+            consentMissing: [],
+            consentReason516: gateMsg516,
+            consentOutcome516: outcome516,
+            message: gateMsg516 + ' ' + outcome516 + '.' };
+          fcDispatchAutofill(payload, out);
+          return out;
+        }
+        try {
+          if (typeof info.vm.goToTab === 'function') {
+            await info.vm.goToTab(fcNormalTabId('consent'));
+          } else if ('activeTab' in info.vm) {
+            info.vm.activeTab = fcNormalTabId('consent');
+          }
+        } catch (_) {}
+        await new Promise((r) => setTimeout(r, 400));
+        let consentDetail516 = null;
+        try {
+          consentDetail516 = await runAutofill(payload, {
+            inner: true, tabScope428: 'consent', gathered458 });
+        } catch (e516) {
+          consentDetail516 = { consent: 'blocked',
+            consentMissing: ['consent evaluation error: '
+              + String((e516 && e516.message) || e516)] };
+        }
+        const consent516 = (consentDetail516
+          && consentDetail516.consent) || 'blocked';
+        const consentMissing516 = (consentDetail516
+          && consentDetail516.consentMissing) || [];
+        const outcome516 = consent516 === 'ticked'
+          ? 'Consent evaluated after save-gate block: ticked '
+            + '(Submit enabled; nothing saved/submitted)'
+          : consent516 === 'pending-verification'
+            ? 'Consent evaluated after save-gate block: pending '
+              + 'NID verification'
+            : 'Consent evaluated after save-gate block: tick '
+              + 'removed — missing: '
+              + (consentMissing516.join('; ')
+                || 'exact proof incomplete');
+        const out = { ...(consentDetail516 || {}),
           version: FC_INJECT_VERSION, success: false,
-          autofillMode428: 'tab-auto', tabKey428: info.key,
+          autofillMode428: 'tab-auto', tabKey428: 'consent',
           gathered458, earlyDraft465,
-          message: fcGateFailMessage513(payload) };
+          saveGateBlocked516: true,
+          consent: consent516,
+          consentMissing: consentMissing516,
+          consentReason516: gateMsg516,
+          consentOutcome516: outcome516,
+          message: gateMsg516 + ' ' + outcome516 + '.' };
+        fcTabProgress436('tab-auto', 'consent', 'stopped',
+          outcome516);
         fcDispatchAutofill(payload, out);
         return out;
       }
@@ -19825,7 +20007,11 @@
         }),
       ]);
     } catch (e465) {
+      const gate465 = (typeof fcGateForPayload513 === 'function')
+        ? fcGateForPayload513(payload) : null;
       return { ok: false, draftId: '', familyId: '', applicationId: '',
+        gateFailed515: !!(gate465 && gate465.state === 'failed'
+          && !gate465.fillFailed515),
         message: 'First-page auto-save failed: '
           + String((e465 && e465.message) || e465)
           + ' — fill continues, press Auto-Fill again to retry '
@@ -22152,6 +22338,28 @@
           photos: photoResults,
           consent: fcHalForm?'manual':(!consentEvaluate?'not-evaluated':(preVerifyConsent?'pending-verification':(consentWant?'ticked':'blocked'))),
           consentMissing,
+          // (v4.9.516) Consent outcome always named; save-gate
+          // photo/draft block never hides the evaluation.
+          saveGateBlocked516: !!((photoResults
+            && photoResults.gateFailed515)
+            || (earlyDraft465 && earlyDraft465.gateFailed515)),
+          consentOutcome516: fcHalForm
+            ? 'Consent: halnagad consent tab evaluates tick '
+              + '(v514 tick stays, advisory only)'
+            : !consentEvaluate
+              ? 'Consent: not reached — '
+                + (routeFlipped
+                  ? 'route flipped to halnagad'
+                  : 'consent tab/scope not in this run')
+              : preVerifyConsent
+                ? 'Consent: pending NID verification — evaluates '
+                  + 'after Verify and photo upload'
+                : consentWant
+                  ? 'Consent: ticked (Submit enabled; this note '
+                    + 'alone does not mean saved/submitted)'
+                  : 'Consent: tick removed — missing: '
+                    + (consentMissing.join('; ')
+                      || 'exact proof incomplete'),
           consentGate471,
           earlyDraft465,
           draftId: String((earlyDraft465 && earlyDraft465.draftId)
@@ -23489,6 +23697,11 @@ candidates.sort((a, b) => a.rank - b.rank);
           lastPhase = statusText;
           if (diagDue) lastDiagAt = Date.now();
           seqStatusPill(statusText);
+          if (diagDue && typeof fcHalStageExtra518 === 'function') {
+            fcHalStageExtra518('busy:' + (state.busyFlags.join(',') || 'none')
+              + '; identity:' + state.identity
+              + '; proof:' + state.proofLabel);
+          }
         }
         const tabOk = o.allowSameTab ? targetOk : state.tabAdvanced;
         const keysOk = keys.ok || coreStable >= 2;
@@ -23658,6 +23871,11 @@ candidates.sort((a, b) => a.rank - b.rank);
       seqStatusPill('Halnagad: Too Many Attempts — retry '
         + attempt445 + '/10 in ' + Math.round(wait445/1000)
         + 's, same tab/data preserved…');
+      if (typeof fcHalStageExtra518 === 'function') {
+        fcHalStageExtra518('Too Many Attempts retry '
+          + attempt445 + '/10 in ' + Math.round(wait445 / 1000)
+          + 's, same tab/data preserved');
+      }
       await new Promise((r) => setTimeout(r, wait445));
       if (seqStopExplicit || halnagadSeqStop) break;
       result445 = await halnagadSaveAndSettleOnce445(o445);
@@ -23984,8 +24202,16 @@ candidates.sort((a, b) => a.rank - b.rank);
   }
   async function runHalnagadSequential(payload, seqMode428) {
     if (payload && payload._fcBinding) fcActivePayloadBinding = { ...payload._fcBinding };
+    const seqMode518 = (seqMode428 && seqMode428.tabFill428) ? 'tab'
+      : (seqMode428 && seqMode428.mode444)
+        || fcAutofillMode428(payload);
+    if (!(payload && payload._fcRequestMode)) {
+      fcHalReport518(payload, seqMode518, '',
+        'accepted — waiting fill gate/offline reference data', 20);
+    }
     if (!(payload && payload._fcRequestMode)
         && !(await fcWaitGate513(payload, 'halnagad'))) {
+      fcHalStageStop518();
       const detail = { version: FC_INJECT_VERSION, success: false,
         consent: 'manual', consentMissing: [],
         message: fcGateFailMessage513(payload) };
@@ -24055,8 +24281,9 @@ candidates.sort((a, b) => a.rank - b.rank);
       if (!nextKey) return false;
       const vmN = halnagadVmNow();
       if (!vmN) return false;
-      seqStatusPill('Halnagad: ' + info.key
-        + ' incomplete — gathering ' + nextKey + '…');
+      fcHalReport518(payload, seqMode518, info.key,
+        'incomplete — gathering ' + fcHalTabLabel518(nextKey), 30,
+        reason);
       try {
         if (typeof vmN.goToTab === 'function') {
           await vmN.goToTab(info.keys.indexOf(nextKey));
@@ -24086,7 +24313,8 @@ candidates.sort((a, b) => a.rank - b.rank);
       const deadline = Date.now() + capMs;
       const onPhase = (ph, field, label) => {
         token.phase = ph + ' ' + label + ' photo';
-        seqStatusPill('Halnagad: ' + ph + ' ' + label + ' photo…');
+        fcHalReport518(payload, seqMode518, 'image',
+          ph + ' ' + label + ' photo', 60);
       };
       let innerPromise;
       try {
@@ -24144,6 +24372,8 @@ candidates.sort((a, b) => a.rank - b.rank);
           + 's — nothing saved on this tab; press Auto-Fill to resume.' };
     };
     const validateHalnagadTab = async (vm, info) => {
+      fcHalReport518(payload, seqMode518, info.key,
+        'validating (পরবর্তী ধাপ check)', 30);
       // Website validateTab is raced with Stop + a hard cap too.
       const capMs = fcTimeoutMs('__FC_HALNAGAD_VALIDATE_TIMEOUT_MS__', 30000, 500);
       let timer = null, poll = null;
@@ -24248,7 +24478,7 @@ candidates.sort((a, b) => a.rank - b.rank);
           reason: 'incomplete on image retry: ' + (validateErrR || 'required fields missing') };
       }
       if (seqStopExplicit || halnagadSeqStop) return { ok: false, detail: detailR, reason: 'stopped by user' };
-      seqStatusPill('Halnagad: re-saving image…');
+      fcHalReport518(payload, seqMode518, 'image', 're-saving image', 60);
       const useSaveCurrentR = info.isLast || typeof vmR2.goNextTab !== 'function';
       if (useSaveCurrentR && typeof vmR2.saveCurrentTab !== 'function') {
         return { ok: false, detail: detailR, reason: 'goNextTab/saveCurrentTab missing on image retry' };
@@ -24340,16 +24570,18 @@ candidates.sort((a, b) => a.rank - b.rank);
             resumeQueue = [...forward, ...earlierIncomplete];
             if (infoS.keys.includes('consent')) resumeQueue.push('consent');
             if (!resumeQueue.length) resumeQueue = [infoS.key];
-            seqStatusPill('Halnagad: resuming at ' + resumeQueue[0]
-              + (skippedTabs.length
-                ? ' (saved: ' + skippedTabs.join(', ') + ')' : '') + '…');
+            fcHalReport518(payload, seqMode518, resumeQueue[0],
+              'accepted — starting sequence', 90,
+              skippedTabs.length
+                ? 'saved: ' + skippedTabs.join(', ') : '');
             if (tabFill428) {
               // (v4.9.428) Current tab only: no resume plan,
               // no navigation, no save/Next after fill.
               tabFillKey428 = infoS.key;
               resumeQueue = [infoS.key];
               if (infoS.key !== 'nominee') stopReason = '';
-              seqStatusPill('Tab Fill: filling ' + infoS.key + ' only…');
+              fcHalReport518(payload, 'tab', infoS.key,
+                'filling current tab only', infoS.key === 'image' ? 60 : 90);
             }
           }
         }
@@ -24388,7 +24620,8 @@ candidates.sort((a, b) => a.rank - b.rank);
                 + ' cannot be opened (goToTab unavailable)';
               break;
             }
-            seqStatusPill('Halnagad: resuming at ' + planned + '…');
+            fcHalReport518(payload, seqMode518, planned,
+              'opening planned tab', 30);
             const nav = await halnagadSaveAndSettle({
               info, expectedId, expectedDob, expectedKey: planned,
               navigationOnly: true, timeoutMs: 30000,
@@ -24435,10 +24668,64 @@ candidates.sort((a, b) => a.rank - b.rank);
           continue;
         }
         stopTab = info.key;
-        seqStatusPill('Halnagad: filling ' + info.key + '…');
         const oldPhotoState = info.key === 'image'
           ? fcHalPhotoState(vm0, payload) : null;
-        let detail = await runHalnagadInnerFill(info);
+        // (v4.9.518) Missing-photo preflight before inner fill.
+        let preflight518 = null;
+        if (info.key === 'image') {
+          preflight518 = fcHalMissingPhotoSlots518(vm0, payload);
+          if (preflight518.missing.length) {
+            const names518 = preflight518.missing
+              .map(fcHalPhotoSlotName518).join(', ');
+            fcHalReport518(payload, seqMode518, 'image',
+              'photo preflight incomplete — missing ' + names518,
+              60, tabFill428
+                ? 'Tab Fill stops exact; no save/Next'
+                : 'gathering other tabs; automatic জমা দিন blocked');
+          }
+        }
+        let detail;
+        if (preflight518 && preflight518.missing.length
+            && !preflight518.present.some((slot) =>
+              ((payload && payload.images) || [])
+                .some((im) => im && im.slot === slot
+                  && String(im.dataUrl || '').startsWith('data:')))) {
+          // No panel photo to stage: no inner fill, no photo
+          // save-gate wait, no validate/save/proof retry.
+          detail = { version: FC_INJECT_VERSION, success: false,
+            consent: 'manual', consentMissing: [],
+            photos: { attempted: 0, staged: 0, failed: [],
+              slots: preflight518.missing.map((slot) => ({
+                slot, status: 'required-missing',
+                message: 'Required photo missing: ' + slot })),
+              requiredMissing: preflight518.missing.slice() },
+            message: 'Halnagad ছবি ও স্বাক্ষর incomplete — missing '
+              + preflight518.missing.map(fcHalPhotoSlotName518)
+                .join(', ') + '.' };
+          lastDetail = detail;
+          if (tabFill428) {
+            stopReason = 'incomplete on image: '
+              + preflight518.missing.map((slot) =>
+                'Required photo missing: ' + slot).join('; ')
+              + ' — Tab Fill stopped exact, no save/Next';
+            break;
+          }
+          if (await halGatherNext458(info,
+            'incomplete: ' + preflight518.missing.map((slot) =>
+              'Required photo missing: ' + slot).join('; '))) {
+            continue;
+          }
+          stopReason = gathered458.length
+            ? gathered458.join(' | ') : detail.message;
+          break;
+        }
+        fcHalReport518(payload, seqMode518, info.key,
+          info.key === 'personal_info'
+            ? 'filling Personal (website values checked, then পরবর্তী ধাপ)'
+            : 'filling', info.key === 'image' ? 60 : 90,
+          gathered458.length
+            ? 'gathered: ' + gathered458.join(' | ') : '');
+        detail = await runHalnagadInnerFill(info);
         lastDetail = detail;
         fcMirrorPmtSubVariableIds(halnagadVmNow());
         if (seqStopExplicit || halnagadSeqStop) { stopReason = 'stopped by user'; break; }
@@ -24471,8 +24758,8 @@ candidates.sort((a, b) => a.rank - b.rank);
         // (photo proof has its own bounded retry; no re-upload).
         if (missing.length && !tabFill428 && info.key !== 'image'
             && !(seqStopExplicit || halnagadSeqStop)) {
-          seqStatusPill('Halnagad: ' + info.key
-            + ' retry 2/2: ' + missing.join('; '));
+          fcHalReport518(payload, seqMode518, info.key,
+            'retry 2/2 filling', 90, missing.join('; '));
           await new Promise((r) => setTimeout(r, 600));
           const retryDetail464 = await runHalnagadInnerFill(info);
           if (retryDetail464 && !fcBodyFailed(retryDetail464)) {
@@ -24492,6 +24779,11 @@ candidates.sort((a, b) => a.rank - b.rank);
             : 'incomplete on ' + info.key + ': ' + missing.join('; ');
           break;
         }
+        if (tabFill428 && info.key === 'image' && missing.length) {
+          stopReason = 'incomplete on image: ' + missing.join('; ')
+            + ' — Tab Fill stopped exact, no save/Next';
+          break;
+        }
         if (tabFill428) {
           doneTabs.push(info.key);
           if (lastDetail) lastDetail.tabFill428 = true;
@@ -24504,6 +24796,11 @@ candidates.sort((a, b) => a.rank - b.rank);
           break;
         }
         if (info.isLast) {
+          fcHalReport518(payload, seqMode518, info.key,
+            info.key === 'consent'
+              ? 'consent evaluation' : 'final tab save/settle',
+            60, gathered458.length
+              ? 'gathered: ' + gathered458.join(' | ') : '');
           // Final tab: verify settle/reload state. Consent tab
           // auto-ticks when complete (inner run) and is never
           // saved/submitted by us;
@@ -24593,7 +24890,7 @@ candidates.sort((a, b) => a.rank - b.rank);
               break;
             }
             if (seqStopExplicit || halnagadSeqStop) { stopReason = 'stopped by user'; break; }
-            seqStatusPill('Halnagad: saving ' + info.key + '…');
+            fcHalReport518(payload, seqMode518, info.key, 'saving/Next (পরবর্তী ধাপ/সংরক্ষণ)', 60, gathered458.length ? 'gathered: ' + gathered458.join(' | ') : '');
             const settledFinal = await halnagadSaveAndSettle({
               info, expectedId, expectedDob, allowSameTab: true, proveOnResolve: true,
               actionLabel: 'save', action: () => (((payload && payload._fcRequestMode)
@@ -24692,7 +24989,7 @@ candidates.sort((a, b) => a.rank - b.rank);
             : 'incomplete on ' + info.key + ': ' + reason458;
           break;
         }
-        seqStatusPill('Halnagad: saving ' + info.key + '…');
+        fcHalReport518(payload, seqMode518, info.key, 'saving/Next (পরবর্তী ধাপ/সংরক্ষণ)', 60, gathered458.length ? 'gathered: ' + gathered458.join(' | ') : '');
         const useSaveCurrent = typeof vm.goNextTab !== 'function'
           && typeof vm.saveCurrentTab === 'function';
         let nextBtn = null;
@@ -24794,6 +25091,7 @@ candidates.sort((a, b) => a.rank - b.rank);
           tabFill428);
       }
     } finally {
+      fcHalStageStop518();
       halnagadSeqActive = false;
       seqStatusPill('');
       autofillInFlight = false;
@@ -26818,6 +27116,18 @@ candidates.sort((a, b) => a.rank - b.rank);
       return (n.allVms || []).find((v) => v && 'halnagadDialog' in v) || null;
     } catch (_) { return null; }
   }
+  function fcHalAutoStartStatus518(tok, text, force) {
+    try {
+      const now518 = Date.now();
+      if (!force && tok && tok.lastStatus518 === text
+          && now518 - Number(tok.lastStatusAt518 || 0) < 5000) return;
+      if (tok) { tok.lastStatus518 = text; tok.lastStatusAt518 = now518; }
+      seqStatusPill(text);
+      fcDispatchAutofill(null, { version: FC_INJECT_VERSION,
+        success: true, stage477: true, halStage518: true,
+        halAutoStart518: true, message: text });
+    } catch (_) {}
+  }
   function installHalnagadYesAutoClick() {
     // User No/close always wins for that dialog instance.
     try {
@@ -26901,21 +27211,23 @@ candidates.sort((a, b) => a.rank - b.rank);
           const tok = fcAutoStartToken();
           if (!tok || tok.used) return;
           tok.seenHalnagad = true;
-          if (!tok.dialogKey) return; // manual navigation: no auto-start
+          if (!tok.dialogKey) { fcHalAutoStartStatus518(tok, 'Halnagad auto-start not started — no dialog/Yes binding for this page opening. Press Auto-Fill.'); return; }
           const vm = halnagadVmNow();
-          if (!vm || halnagadBusy(vm)) { tok.stable = 0; return; }
-          if (!Array.isArray(vm.visibleTabDefs) || !vm.visibleTabDefs.length) return;
-          if (!vm.form && !vm.beneficiary) return;
+          if (!vm || halnagadBusy(vm)) { tok.stable = 0; fcHalAutoStartStatus518(tok, 'Halnagad auto-start waiting — form busy/hydrating (max 15s check).'); return; }
+          if (!Array.isArray(vm.visibleTabDefs) || !vm.visibleTabDefs.length) { fcHalAutoStartStatus518(tok, 'Halnagad auto-start waiting — tab definitions not loaded yet.'); return; }
+          if (!vm.form && !vm.beneficiary) { fcHalAutoStartStatus518(tok, 'Halnagad auto-start waiting — beneficiary/form data not hydrated yet.'); return; }
           const liveState = fcLiveIdentityState(getVueNodes().allVms, tok.id);
-          if (liveState.status === 'blank') return; // hydration not finished
-          if (!liveState.matched) { fcClearAutoStart(); return; }
+          if (liveState.status === 'blank') { fcHalAutoStartStatus518(tok, 'Halnagad auto-start waiting — live identity blank/hydrating.'); return; }
+          if (!liveState.matched) { fcHalAutoStartStatus518(tok, 'Halnagad auto-start not started — live form identity mismatch. Press Auto-Fill for the correct family.', true); fcClearAutoStart(); return; }
           const sig = fcHydrationSignature(vm, liveState.ids.join(','));
           tok.stable = (tok.stableSig === sig) ? (tok.stable || 0) + 1 : 1;
           tok.stableSig = sig;
-          if (tok.stable < 2) return; // hydration signature stable two ticks
+          if (tok.stable < 2) { fcHalAutoStartStatus518(tok, 'Halnagad auto-start waiting — hydration settling.'); return; }
           if (tok.lastAskAt && Date.now() - tok.lastAskAt < 5000) return;
           if ((tok.ackTries || 0) >= 3) {
-            seqStatusPill('Halnagad: auto-start not acknowledged — press Auto-Fill.');
+            fcHalAutoStartStatus518(tok,
+              'Halnagad auto-start not acknowledged after 3 tries — press Auto-Fill. Nothing started by auto-start.',
+              true);
             setTimeout(() => seqStatusPill(''), 6000);
             fcClearAutoStart(); return;
           }
@@ -26926,11 +27238,10 @@ candidates.sort((a, b) => a.rank - b.rank);
           tok.ackTries = (tok.ackTries || 0) + 1;
           tok.lastAskAt = Date.now();
           try { window.__FC_HALNAGAD_AUTOSTART__ = tok; } catch (_) {}
-          seqStatusPill('Halnagad: auto-starting fill…');
-          setTimeout(() => seqStatusPill(''), 4000);
+          fcHalAutoStartStatus518(tok,
+            'Halnagad auto-start: asking panel to dispatch — waiting acceptance (max 4s), try '
+            + tok.ackTries + '/3…', true);
           try {
-            window.dispatchEvent(new CustomEvent(fcEvent('WEBSITE_TOAST'), {
-              detail: { kind: 'warning', text: 'Halnagad: auto-starting sequential fill (one-press)' } }));
             window.dispatchEvent(new CustomEvent(fcEvent('HALNAGAD_AUTO_START'), {
               detail: { id: tok.id, fingerprint: tok.fingerprint,
                 dialogKey: tok.dialogKey, ackNonce: tok.ackNonce,
@@ -27147,11 +27458,15 @@ candidates.sort((a, b) => a.rank - b.rank);
     if (d.retryable) {
       tok.lastAskAt = 0;
       tok.ackTries = Math.max(0, (tok.ackTries || 1) - 1);
-      seqStatusPill('Halnagad: auto-start retrying (' + (d.reason || 'temporary') + ')…');
+      fcHalAutoStartStatus518(tok,
+        'Halnagad auto-start retrying (' + (d.reason || 'temporary')
+        + ') — not started yet…', true);
       setTimeout(() => seqStatusPill(''), 4000);
       return;
     }
-    seqStatusPill('Halnagad: auto-start cancelled (' + (d.reason || 'panel data changed') + ') — press Auto-Fill.');
+    fcHalAutoStartStatus518(tok,
+      'Halnagad auto-start cancelled (' + (d.reason || 'panel data changed')
+      + ') — press Auto-Fill. Nothing started by auto-start.', true);
     setTimeout(() => seqStatusPill(''), 6000);
     fcClearAutoStart();
   });
@@ -27256,7 +27571,10 @@ candidates.sort((a, b) => a.rank - b.rank);
     if (autofillInFlight) fcClearStaleAutofill424();
     if (autofillInFlight && !(hal && fcStalePhotoQueueOwner())) {
       fcDispatchAutofill(payload, { version: FC_INJECT_VERSION, success: true,
-        message: 'Autofill is already running — please wait, one click is enough.' });
+        halStage518: !!hal,
+        message: hal
+          ? 'Halnagad auto-start not started — Auto-Fill already running. Press Stop, then Auto-Fill to restart.'
+          : 'Autofill is already running — please wait, one click is enough.' });
       return;
     }
     if (payload._fcRequestMode
@@ -27276,6 +27594,12 @@ candidates.sort((a, b) => a.rank - b.rank);
           && fcIdsMatch(tokAcc.id, acc.id, tokAcc.headDob)) {
         try { window.dispatchEvent(new CustomEvent(
           fcEvent('HALNAGAD_AUTO_START_ACCEPTED'), { detail: { ...acc } })); } catch (_) {}
+      } else if (acc) {
+        // Token mismatch must not leave generic status: sequence
+        // still starts from this explicit panel dispatch, named.
+        fcDispatchAutofill(payload, { version: FC_INJECT_VERSION,
+          success: true, stage477: true, halStage518: true,
+          message: 'Halnagad auto-start token mismatch — starting sequence from panel dispatch; first tab/stage follows…' });
       }
       fcCancelPreVerify('halnagad Auto-Fill', { dispatch: false });
       fcClearAutoStart();
@@ -51695,6 +52019,13 @@ candidates.sort((a, b) => a.rank - b.rank);
     try { if (typeof registerWatchTimer === 'function') registerWatchTimer(timer); } catch (_) {}
   }
   function uploadPulledPhotos(payload, vmHead, allVms, opts) {
+    // (v4.9.518) Empty photo list never waits the save gate.
+    if (!payload || !Array.isArray(payload.images)
+        || !payload.images.length) {
+      return Promise.resolve({ attempted: 0, uploaded: 0,
+        staged: 0, linked: 0, skipped: 0, replaced: 0,
+        failed: [], slots: [], expected: {} });
+    }
     if (payload && !payload._fcRequestMode
         && typeof fcGateCarrier513 === 'function'
         && fcGateCarrier513(payload)) {

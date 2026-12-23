@@ -819,6 +819,71 @@ function fcPruneDocumentPhotos(reason, record, opts) {
 let fcGate513 = null;
 let fcFirstSave513 = null;
 let fcGateSeq513 = 0;
+// (v4.9.516) Visible press summaries: audit + number auto-check
+// results on Auto-Fill press. One line per kind (নিরীক্ষা /
+// নম্বর যাচাই), carried in the gate ticker while checks run and
+// appended to the final status, so neither is silently lost
+// behind captcha/gate/fill status writes.
+let fcPressSummaries516 = [];
+function fcPressSummary516(text, mode) {
+  const line = String(text || '').trim();
+  if (!line) return false;
+  const kind = line.split(':')[0];
+  fcPressSummaries516 = fcPressSummaries516
+    .filter((x) => x.split(':')[0] !== kind);
+  fcPressSummaries516.push(line);
+  if (fcGate513 && fcGate513.state === 'pending') {
+    fcGate513.pressSummaries516 = fcPressSummaries516.slice();
+    if (typeof fcGateStatus515 === 'function') {
+      fcGateStatus515(fcGate513);
+    }
+    return true;
+  }
+  const bannerText = (typeof document !== 'undefined')
+    ? document.getElementById('statusText') : null;
+  const current = bannerText
+    ? String(bannerText.textContent || '') : '';
+  if (current && !current.includes(line)
+      && /consent|Consent|নিরীক্ষা|নম্বর যাচাই|Auto-filled|Tab Auto|Tab Fill|Incomplete/.test(current)) {
+    return setStatus(current + ' · ' + line,
+      mode || 'idle', { force513: true });
+  }
+  return setStatus(line, mode || 'idle', { force513: true });
+}
+function fcConsentOutcome516(detail) {
+  const d = detail || {};
+  if (d.consentOutcome516) return String(d.consentOutcome516);
+  const missing = Array.isArray(d.consentMissing)
+    ? d.consentMissing.filter(Boolean) : [];
+  if (d.consent === 'ticked') {
+    return 'Consent: ticked (Submit enabled; this note alone '
+      + 'does not mean saved/submitted)';
+  }
+  if (d.consent === 'blocked') {
+    return 'Consent: tick removed — missing: '
+      + (missing.join('; ') || 'exact proof incomplete');
+  }
+  if (d.consent === 'pending-verification') {
+    return 'Consent: pending NID verification — evaluates '
+      + 'after Verify and photo upload';
+  }
+  if (d.consent === 'halnagad-routed') {
+    return 'Consent: normal consent not ticked — benefit '
+      + 'known, halnagad route decides consent';
+  }
+  if (d.consent === 'manual' || d.consent === 'not-evaluated'
+      || d.consent === 'not-reached' || !d.consent) {
+    const reason = d.consentReason516
+      || (d.autofillMode428 === 'tab'
+        ? 'Tab Fill current tab only; consent evaluates on '
+          + 'the consent tab'
+        : d.saveGateBlocked516
+          ? 'save gate blocked save/submit before consent'
+          : 'consent tab/scope not reached in this run');
+    return 'Consent: not reached — ' + reason;
+  }
+  return 'Consent: ' + String(d.consent);
+}
 function fcClearFamilyCarriers(reason) {
   try { if (typeof cropQueue !== 'undefined') { cropQueue = []; cropQueueTotal = 0; } } catch (_) {}
   try { activeCropItem = null; retakeItem = null; } catch (_) {}
@@ -846,7 +911,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.515-live';
+const CURRENT_VERSION_TAG = 'v4.9.518-live';
 // (v4.9.243) Cross-Chrome-tab panel data (bookmarklet session
 // publish/seed); injector requirement unchanged from v4.9.242.
 // (v4.9.248) The panel requires injector v125. The bookmarklet
@@ -855,7 +920,7 @@ const CURRENT_VERSION_TAG = 'v4.9.515-live';
 // after an update — even when a bfcache/SPA restore resurrects
 // the old closure. The banner shows only while the replacement
 // is still loading.
-const EXPECTED_INJECTOR_VERSION = 'v370';
+const EXPECTED_INJECTOR_VERSION = 'v373';
 
 
 let injectorVersionKnown = '';
@@ -937,6 +1002,11 @@ async function ensureInjectorVersionOk() {
         setStatus('Injector (' + injectorVersionKnown
           + ') updating — waiting automatically '
           + attempt448 + '/15, Auto-Fill will continue…', 'loading');
+      } else if (typeof setStatus === 'function'
+          && !injectorVersionKnown) {
+        setStatus('Halnagad auto-start waiting — injector not '
+          + 'answering yet (' + attempt448 + '/5s check)…',
+          'loading');
       }
     } catch (_) {}
     await new Promise((resolve) => {
@@ -12927,8 +12997,10 @@ function getActiveModel() {
 }
 
 function initApp() {
-  // Form Photos starts hidden; only member+household timing opens it.
-  if ($('pulledCard')) $('pulledCard').style.display = 'none';
+  // (v4.9.517) Form Photos stays visible from panel start (v512);
+  // the old init hide could leave it gone after AI extraction when
+  // a path never re-rendered it. Render it now, empty slots included.
+  renderPulledImages();
   let savedKey = '';
   let savedModel = 'gemini-2.5-flash';
   try {
@@ -13336,6 +13408,38 @@ function initApp() {
   let helperAutoCheckTimer443 = 0;
   let helperAutoCheckFingerprint443 = '';
   let helperCheckAuto443 = false;
+  // (v4.9.516) Press/finish visibility for the running auto
+  // check: press = summary line + below-100 report opens;
+  // finish = below-100 report opens, final status untouched.
+  let helperCheckPress516 = false;
+  let helperCheckVisible516 = false;
+  function fcHelperAuditSummary516(detail) {
+    const audit = detail && detail.audit;
+    if (!audit) {
+      return 'নিরীক্ষা: চলেনি — '
+        + ((detail && detail.message) || 'Helper উত্তর দেয়নি')
+        + ' — ✓ Check চাপুন';
+    }
+    const score = Number(audit.score);
+    if (score >= 100) return 'নিরীক্ষা: 100/100 ✓';
+    let errors = 0, warnings = 0;
+    try {
+      const wrong = (typeof fcNirikkhaWrongFindings490 === 'function')
+        ? fcNirikkhaWrongFindings490(audit) : [];
+      errors = wrong.filter((f) => f.severity === 'high').length;
+      warnings = wrong.length - errors;
+    } catch (_) {}
+    return 'নিরীক্ষা: ' + score + '/100 · ত্রুটি ' + errors
+      + ' · সতর্কতা ' + warnings + ' — ✓ Check চাপুন';
+  }
+  function fcHelperAuditPressSummary516(detail) {
+    const audit = detail && detail.audit;
+    const mode = !audit ? 'err'
+      : Number(audit.score) >= 100 ? 'ok' : 'err';
+    if (typeof fcPressSummary516 === 'function') {
+      fcPressSummary516(fcHelperAuditSummary516(detail), mode);
+    }
+  }
   let helperMissingTimer = 0;
   function setHelperSwitch(mode) {
     const helperActive = mode === 'helper';
@@ -13571,8 +13675,9 @@ function initApp() {
       failBody.appendChild(msg);
       box.append(head, failBody);
       delete box.dataset.fcNirikkha490;
-      // Auto failure stays silent: a closed box stays closed.
-      box.hidden = o.auto ? wasHidden : false;
+      // Auto failure stays silent except Auto-Fill press
+      // (v4.9.516): press failure opens the exact reason box.
+      box.hidden = (o.auto && !o.press516) ? wasHidden : false;
       return;
     }
     box.dataset.fcNirikkha490 = '1';
@@ -13616,7 +13721,8 @@ function initApp() {
       (f) => excludedFps.has(fcNirikkhaFingerprint490(f)));
 
     const repaint = () => renderHelperCheckResult(
-      helperLastDetail490, { repaint: true, auto: o.auto });
+      helperLastDetail490, { repaint: true, auto: o.auto,
+        press516: o.press516, visible516: o.visible516 });
     // (v496) Clear three-score header: PMT calculated, Server
     // Score when present, audit score. No one-check filter.
     const calc496 = audit.pmtCalculated || null;
@@ -13804,10 +13910,14 @@ function initApp() {
       body.appendChild(nc);
     }
 
-    // Auto result silent: content updates in place, a closed box
-    // stays closed, no banner, no scroll. Manual opens + scrolls.
-    box.hidden = o.auto ? wasHidden : false;
-    if (!o.auto && !o.repaint) {
+    // Auto result silent on landing/complete: a closed box
+    // stays closed. (v4.9.516) Press/finish below 100 opens
+    // the report; clean 100 stays summary-only, never popup.
+    const openBelow100516 = !!(o.auto && o.visible516
+      && Number(audit.score) < 100);
+    box.hidden = o.auto
+      ? (openBelow100516 ? false : wasHidden) : false;
+    if ((!o.auto || openBelow100516) && !o.repaint) {
       try {
         box.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
       } catch (_) {}
@@ -13821,6 +13931,8 @@ function initApp() {
     nirikkhaState490.selected = new Set();
     nirikkhaState490.note = '';
     helperCheckQueued = false;
+    helperCheckPress516 = false;
+    helperCheckVisible516 = false;
     helperAutoCheckFingerprint443 = '';
     if (helperAutoCheckTimer443) { clearTimeout(helperAutoCheckTimer443); helperAutoCheckTimer443 = 0; }
     helperCheckPendingId = '';
@@ -13884,15 +13996,59 @@ function initApp() {
     }
     return true;
   }
+  // (v4.9.516) First incomplete group, named exact on press
+  // instead of the old silent completeness gate.
+  function fcHelperAutoCheckMissing516(data) {
+    if (!data || !data.head || !Array.isArray(data.family_members)) {
+      return 'পরিবারের তথ্য নেই';
+    }
+    const head = data.head;
+    const defaults = data.form_defaults || {};
+    const mobile = String(head.mobile_number || head.mobile || '')
+      .replace(/[\s-]/g, '').replace(/^\+?880/, '0');
+    if (!/^01\d{9}$/.test(mobile)) return 'মোবাইল নম্বর';
+    if (!fcHelperAutoPersonComplete443(head, true)) {
+      return 'প্রধানের তথ্য';
+    }
+    if (!data.family_members.every(
+        (m) => fcHelperAutoPersonComplete443(m, false))) {
+      return 'সদস্যের তথ্য';
+    }
+    const ward = head.address_ward_id || defaults.ward_no;
+    const village = head.address_text || defaults.village;
+    const post = head.address_post_code || defaults.post_code;
+    if (![ward, village, post].every(fcHelperAutoValue443)) {
+      return 'ঠিকানা (ওয়ার্ড/গ্রাম/পোস্ট কোড)';
+    }
+    const pmt = defaults.pmt || {};
+    const pmtManual = [
+      head.pmt_floor || pmt['536'], head.pmt_wall || pmt['30'],
+      head.pmt_roof || pmt['393'], head.pmt_occupation || pmt['22'],
+    ];
+    if (!pmtManual.every(fcHelperAutoValue443)) {
+      return 'PMT ম্যানুয়াল (মেঝে/দেয়াল/ছাদ/Q22)';
+    }
+    if (Array.isArray(data.cash_usages) && data.cash_usages.length) {
+      const total = data.cash_usages.reduce(
+        (sum, row) => sum + (Number(row && row.amount) || 0), 0);
+      if (total !== 2500) return 'নগদ মোট ২৫০০ নয়';
+    }
+    return '';
+  }
   function fcHelperAutoFingerprint443(snapshot) {
     try { return JSON.stringify(snapshot); } catch (_) { return ''; }
   }
-  function runHelperCurrentCheck443(auto) {
+  function runHelperCurrentCheck443(auto, opts516) {
+    const press516 = !!(auto && opts516 && opts516.press516);
+    const visible516 = !!(auto && opts516 && opts516.visible516);
     if (!helperReady) {
       if (!auto) {
         helperCheckQueued = true;
         armHelperMissingTimer();
         setStatus('Helper loading…', 'loading');
+      } else if (press516) {
+        fcHelperAuditPressSummary516({ success: false,
+          message: 'Helper ready নয়' });
       }
       return false;
     }
@@ -13901,17 +14057,44 @@ function initApp() {
     if (!snapshot) {
       if (!auto) {
         setStatus('Nothing to check yet — Extract, Pull Draft, Import or New Form first.', 'err');
+      } else if (press516) {
+        fcHelperAuditPressSummary516({ success: false,
+          message: 'পরিবারের তথ্য নেই' });
       }
       return false;
     }
     const fingerprint = fcHelperAutoFingerprint443(snapshot);
-    if (auto && (!fcHelperAutoCheckComplete443(snapshot.payload)
-        || !fingerprint || fingerprint === helperAutoCheckFingerprint443)) {
+    if (auto && !fcHelperAutoCheckComplete443(snapshot.payload)) {
+      if (press516) {
+        fcHelperAuditPressSummary516({ success: false,
+          message: 'তথ্য অসম্পূর্ণ: '
+            + (fcHelperAutoCheckMissing516(snapshot.payload)
+              || 'অসম্পূর্ণ') });
+      }
+      return false;
+    }
+    if (auto && (!fingerprint
+        || fingerprint === helperAutoCheckFingerprint443)) {
+      // Unchanged since last check: repaint last summary/report
+      // on press instead of skipping silently (v4.9.516).
+      if (visible516 && helperLastDetail490
+          && helperLastDetail490.audit) {
+        renderHelperCheckResult(helperLastDetail490,
+          { auto: true, press516, visible516 });
+        if (press516) {
+          fcHelperAuditPressSummary516(helperLastDetail490);
+        }
+      } else if (press516) {
+        fcHelperAuditPressSummary516({ success: false,
+          message: 'আগের ফল নেই' });
+      }
       return false;
     }
     const requestId = 'current-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8);
     helperCheckPendingId = requestId;
     helperCheckAuto443 = !!auto;
+    helperCheckPress516 = press516;
+    helperCheckVisible516 = visible516;
     helperAutoCheckFingerprint443 = fingerprint;
     if (helperCheckCurrentBtn) {
       helperCheckCurrentBtn.disabled = true;
@@ -13922,14 +14105,24 @@ function initApp() {
     helperCheckTimer = setTimeout(() => {
       if (helperCheckPendingId !== requestId) return;
       const wasAuto = helperCheckAuto443;
+      const wasPress516 = helperCheckPress516;
       helperCheckPendingId = '';
       helperCheckAuto443 = false;
+      helperCheckPress516 = false;
+      helperCheckVisible516 = false;
       if (helperCheckCurrentBtn) {
         helperCheckCurrentBtn.disabled = false;
         helperCheckCurrentBtn.textContent = '✓ Check';
       }
       if (wasAuto) {
         helperAutoCheckFingerprint443 = '';
+        if (wasPress516) {
+          const timeoutDetail516 = { success: false,
+            message: 'Helper উত্তর দেয়নি (10s)' };
+          renderHelperCheckResult(timeoutDetail516,
+            { auto: true, press516: true, visible516: true });
+          fcHelperAuditPressSummary516(timeoutDetail516);
+        }
         return;
       }
       renderHelperCheckResult({ success: false, message: 'Helper did not answer. Current family unchanged.' });
@@ -13939,12 +14132,18 @@ function initApp() {
       clearTimeout(helperCheckTimer);
       helperCheckPendingId = '';
       helperCheckAuto443 = false;
+      helperCheckPress516 = false;
+      helperCheckVisible516 = false;
       helperAutoCheckFingerprint443 = '';
       if (helperCheckCurrentBtn) {
         helperCheckCurrentBtn.disabled = false;
         helperCheckCurrentBtn.textContent = '✓ Check';
       }
       if (!auto) setStatus('Helper check not available on this page.', 'err');
+      else if (press516) {
+        fcHelperAuditPressSummary516({ success: false,
+          message: 'Helper এই পেজে নেই' });
+      }
       return false;
     }
     return true;
@@ -13952,23 +14151,50 @@ function initApp() {
   // (v490 §1) Helper auto-check triggers only: landing,
   // incomplete->complete, before Auto-Fill/Request, finish of a
   // run. Edit/session-save never schedules it (asset click rule).
-  function scheduleHelperAutoCheck443(reason) {
+  function scheduleHelperAutoCheck443(reason, opts516) {
     if (!['landing', 'complete', 'before-autofill',
       'before-request', 'finish'].includes(reason)) return;
+    // (v4.9.516) Auto-Fill press + finish are visible;
+    // landing/complete/Request keep silent minimised rules.
+    const press516 = reason === 'before-autofill'
+      || !!(opts516 && opts516.press516);
+    const visible516 = press516 || reason === 'finish'
+      || !!(opts516 && opts516.visible516);
     if (helperAutoCheckTimer443) clearTimeout(helperAutoCheckTimer443);
     helperAutoCheckTimer443 = setTimeout(() => {
       helperAutoCheckTimer443 = 0;
       const snapshot = helperCurrentSnapshot();
-      if (!snapshot || !fcHelperAutoCheckComplete443(snapshot.payload)) {
+      if (!snapshot) {
         helperAutoCheckFingerprint443 = '';
+        if (press516) {
+          fcHelperAuditPressSummary516({ success: false,
+            message: 'পরিবারের তথ্য নেই' });
+        }
         return;
       }
-      if (!helperReady) return;
+      if (!fcHelperAutoCheckComplete443(snapshot.payload)) {
+        helperAutoCheckFingerprint443 = '';
+        if (press516) {
+          fcHelperAuditPressSummary516({ success: false,
+            message: 'তথ্য অসম্পূর্ণ: '
+              + (fcHelperAutoCheckMissing516(snapshot.payload)
+                || 'অসম্পূর্ণ') });
+        }
+        return;
+      }
+      if (!helperReady) {
+        if (press516) {
+          fcHelperAuditPressSummary516({ success: false,
+            message: 'Helper ready নয়' });
+        }
+        return;
+      }
       if (helperCheckPendingId) {
-        scheduleHelperAutoCheck443(reason);
+        scheduleHelperAutoCheck443(reason,
+          { press516, visible516 });
         return;
       }
-      runHelperCurrentCheck443(true);
+      runHelperCurrentCheck443(true, { press516, visible516 });
     }, 900);
     try {
       if (helperAutoCheckTimer443 && typeof helperAutoCheckTimer443.unref === 'function') {
@@ -13984,8 +14210,12 @@ function initApp() {
   window.__fcFinishHelperCheck = (detail) => {
     if (detail && detail.requestId && detail.requestId !== helperCheckPendingId) return;
     const wasAuto = helperCheckAuto443;
+    const wasPress516 = helperCheckPress516;
+    const wasVisible516 = helperCheckVisible516;
     helperCheckPendingId = '';
     helperCheckAuto443 = false;
+    helperCheckPress516 = false;
+    helperCheckVisible516 = false;
     if (helperCheckTimer) { clearTimeout(helperCheckTimer); helperCheckTimer = 0; }
     if (helperCheckCurrentBtn) {
       helperCheckCurrentBtn.disabled = false;
@@ -13997,12 +14227,22 @@ function initApp() {
     }
     if (!detail || !detail.success || !detail.audit) {
       helperAutoCheckFingerprint443 = '';
-      if (wasAuto) return;
+      if (wasAuto && !wasPress516) return;
+      if (wasAuto && wasPress516) {
+        renderHelperCheckResult(detail || {},
+          { auto: true, press516: true, visible516: true });
+        fcHelperAuditPressSummary516(detail || {});
+        return;
+      }
     }
-    // (v490 §1) Auto result silent: result box content only, no
-    // banner write, no scroll, no self-reschedule. Manual result
-    // opens the report; the banner is not overwritten either way.
-    renderHelperCheckResult(detail || {}, { auto: wasAuto });
+    // (v490 §1) Landing/complete auto result silent.
+    // (v4.9.516) Press: summary line, below-100 report opens,
+    // clean 100 summary only. Finish: below-100 report opens.
+    renderHelperCheckResult(detail || {}, { auto: wasAuto,
+      press516: wasPress516, visible516: wasVisible516 });
+    if (wasAuto && wasPress516) {
+      fcHelperAuditPressSummary516(detail || {});
+    }
   };
   // New Form (v4.9.48): a blank form to type every name by hand —
   // replaces the Pull All button (the user asked for New Form, not a
@@ -14733,8 +14973,18 @@ function handleIncomingMessages(e) {
       try {
         if (halnagadAutoStartToken !== tok || tok.used || tok.terminalAck) return;
         if (!versionOk) {
-          ack(false, 'injector updating', true);
-          setStatus('Halnagad: auto-start blocked — injector updating. Press Auto-Fill.', 'err');
+          ack(false, injectorVersionKnown
+            ? 'injector updating' : 'injector missing/not answering', true);
+          setStatus(injectorVersionKnown
+            ? 'Halnagad auto-start not started — injector ('
+              + injectorVersionKnown + ') old/updating. Tap '
+              + 'bookmarklet, then press Auto-Fill.'
+            : 'Halnagad auto-start not started — injector '
+              + 'missing/not answering. Tap bookmarklet, then '
+              + 'press Auto-Fill.', 'err');
+          if (typeof fcHideAutofillStop494 === 'function') {
+            fcHideAutofillStop494();
+          }
           return;
         }
         if (Date.now() > halnagadAutoStartDeadline(tok, detail)) {
@@ -14756,7 +15006,7 @@ function handleIncomingMessages(e) {
           setStatus('Halnagad: auto-start cancelled — panel data changed. Press Auto-Fill.', 'err');
           return;
         }
-        setStatus('Halnagad: auto-starting sequential fill — Stop is on the form if needed.', 'idle');
+        setStatus('Halnagad auto-start: dispatching — waiting injector acceptance 0s (max 4s)…', 'loading');
         try {
           const dispatched = sendAutofillPayload({ requestMode: !!tok.requestMode, requestTest: !!tok.requestTest, tabVisual: !!tok.tabVisual, autofillMode428: tok.autofillMode428 || '',
             _benefitSettled: true,
@@ -14773,12 +15023,38 @@ function handleIncomingMessages(e) {
           tok.awaitingAcceptance = { ackNonce: detail.ackNonce,
             dialogKey: detail.dialogKey, fingerprint: detail.fingerprint,
             id: detail.id, at: Date.now() };
+          if (tok.acceptTimer518) clearInterval(tok.acceptTimer518);
+          tok.acceptTimer518 = setInterval(() => {
+            if (halnagadAutoStartToken !== tok || !tok.awaitingAcceptance) {
+              clearInterval(tok.acceptTimer518);
+              tok.acceptTimer518 = null; return;
+            }
+            const waited518 = Math.round(
+              (Date.now() - tok.awaitingAcceptance.at) / 1000);
+            setStatus('Halnagad auto-start: waiting injector '
+              + 'acceptance ' + waited518 + 's (max 4s)…',
+              'loading');
+          }, 1000);
+          try {
+            if (tok.acceptTimer518.unref) tok.acceptTimer518.unref();
+          } catch (_) {}
           setTimeout(() => {
             if (halnagadAutoStartToken === tok && !tok.used
                 && tok.awaitingAcceptance
                 && tok.awaitingAcceptance.ackNonce === detail.ackNonce) {
               tok.awaitingAcceptance = null; tok.pendingClaim = false;
+              if (tok.acceptTimer518) {
+                clearInterval(tok.acceptTimer518);
+                tok.acceptTimer518 = null;
+              }
               ack(false, 'auto-start not accepted by injector', true);
+              setStatus('Halnagad auto-start not accepted after 4s '
+                + '— injector old/missing/updating or dispatch '
+                + 'blocked. Nothing started; tap bookmarklet, '
+                + 'then press Auto-Fill.', 'err');
+              if (typeof fcHideAutofillStop494 === 'function') {
+                fcHideAutofillStop494();
+              }
             }
           }, 4000);
         } catch (_) {
@@ -14798,14 +15074,38 @@ function handleIncomingMessages(e) {
     const d = e.data.detail || {};
     const tokA = halnagadAutoStartToken;
     if (tokA && tokA.awaitingAcceptance
+        && e.data.action === 'FC_AUTOFILL_DISPATCH_FAILED'
+        && !(d.ackNonce === tokA.awaitingAcceptance.ackNonce
+          && d.dialogKey === tokA.awaitingAcceptance.dialogKey
+          && d.fingerprint === tokA.awaitingAcceptance.fingerprint)) {
+      // Bookmarklet injector-blocked dispatch carries no ack
+      // fields: exact not-started, never generic waiting.
+      tokA.awaitingAcceptance = null; tokA.pendingClaim = false;
+      if (tokA.acceptTimer518) {
+        clearInterval(tokA.acceptTimer518);
+        tokA.acceptTimer518 = null;
+      }
+      setStatus('Halnagad auto-start not started — injector '
+        + 'old/missing/updating blocked dispatch. Tap '
+        + 'bookmarklet, then press Auto-Fill.', 'err');
+      if (typeof fcHideAutofillStop494 === 'function') {
+        fcHideAutofillStop494();
+      }
+    } else if (tokA && tokA.awaitingAcceptance
         && d.ackNonce === tokA.awaitingAcceptance.ackNonce
         && d.dialogKey === tokA.awaitingAcceptance.dialogKey
         && d.fingerprint === tokA.awaitingAcceptance.fingerprint
         && halnagadIdsMatch(tokA.id, d.id, tokA.headDob)) {
       const acc = tokA.awaitingAcceptance;
       tokA.awaitingAcceptance = null; tokA.pendingClaim = false;
+      if (tokA.acceptTimer518) {
+        clearInterval(tokA.acceptTimer518);
+        tokA.acceptTimer518 = null;
+      }
       if (e.data.action === 'FC_HALNAGAD_AUTO_START_ACCEPTED') {
         tokA.used = true;
+        setStatus('Halnagad auto-start accepted — starting '
+          + 'sequence, first tab/stage follows…', 'loading');
         tokA.ackNonce = acc.ackNonce; tokA.dialogKey = acc.dialogKey;
         postToParent({ action: 'FC_HALNAGAD_AUTO_START_ACK',
           detail: { ok: true, reason: '', retry: false, retryable: false,
@@ -14854,7 +15154,10 @@ function handleIncomingMessages(e) {
       if (typeof fcRegistrySaveAutofill458 === 'function') {
         void fcRegistrySaveAutofill458(e.data.detail, true);
       }
-    } else if (toastText) setStatus('Website: ' + toastText, 'err');
+    } else if (toastText
+        && toastText !== 'Halnagad: auto-starting sequential fill (one-press)') {
+      setStatus('Website: ' + toastText, 'err');
+    }
   }
 
   if (e.data.action === 'FC_AUTOFILL_RESPONSE') {
@@ -14925,6 +15228,18 @@ function handleIncomingMessages(e) {
     // (v4.9.477) Fill stage progress: status only, never a
     // save/final-action trigger.
     if (detail0.stage477) {
+      if (detail0.halStage518 && halnagadAutoStartToken
+          && halnagadAutoStartToken.awaitingAcceptance
+          && !/waiting injector acceptance|asking panel to dispatch/
+            .test(String(detail0.message || ''))) {
+        halnagadAutoStartToken.awaitingAcceptance = null;
+        halnagadAutoStartToken.pendingClaim = false;
+        halnagadAutoStartToken.used = true;
+        if (halnagadAutoStartToken.acceptTimer518) {
+          clearInterval(halnagadAutoStartToken.acceptTimer518);
+          halnagadAutoStartToken.acceptTimer518 = null;
+        }
+      }
       if (detail0.gateWaiting513 && fcGate513
           && fcGate513.state === 'pending') {
         fcGate513.waiting = true;
@@ -15070,9 +15385,27 @@ function handleIncomingMessages(e) {
           fcFirstSave513.applicationId || fcFirstSave513.draftId)) {
       statusMessage += ' ' + fcFirstSaveStatus513(fcFirstSave513);
     }
+    // (v4.9.516) Every Auto-Fill finish names consent outcome
+    // + press audit/number summaries; no silent manual.
+    if (!e.data.detail.requestMode) {
+      const outcome516 = fcConsentOutcome516(e.data.detail);
+      if (outcome516 && !String(statusMessage || '')
+          .includes(outcome516)
+          && !/Consent tick|Consent:|Halnagad consent/.test(
+            String(statusMessage || ''))) {
+        statusMessage += ' ' + outcome516 + '.';
+      }
+      for (const line516 of fcPressSummaries516) {
+        if (!String(statusMessage || '').includes(line516)) {
+          statusMessage += ' · ' + line516;
+        }
+      }
+    }
     setStatus(statusMessage, (e.data.detail.success && !photoBad && !cashBad) ? 'ok' : 'err', { force513: true });
-    // (v490 §1) Helper auto-check at finish of a run (silent).
-    if (e.data.detail.success
+    // (v490 §1) Helper auto-check at finish of a run.
+    // (v4.9.516) Incomplete finish schedules it too; below-100
+    // report opens, clean 100 stays summary-only.
+    if (!e.data.detail.requestMode
         && typeof window.__fcScheduleHelperAutoCheck443 === 'function') {
       window.__fcScheduleHelperAutoCheck443('finish');
     }
@@ -35319,6 +35652,8 @@ async function runExtraction() {
   // real content.
   state.extractionAttempted = false;
   if (state.lastExtracted) renderExtractedCards(state.lastExtracted);
+  // (v4.9.517) Form Photos stays during extraction too.
+  renderPulledImages();
 
   const extractController = new AbortController();
   extractionController = extractController;
@@ -35618,6 +35953,9 @@ async function runExtraction() {
     // or Stop): People comes back blank for hand entry.
     state.extractionAttempted = true;
     if (!landed && state.lastExtracted) renderExtractedCards(state.lastExtracted);
+    // (v4.9.517) Success, failure, Stop and timeout all end with
+    // Form Photos visible; only the header toggle minimizes it.
+    renderPulledImages();
   }
 }
 
@@ -41348,7 +41686,13 @@ function fcStopAutofill494() {
   // stopped=true so waits abort and dispatch never fires.
   fcHideAutofillStopBtn504();
   try { fcAutofillFinal474 = null; } catch (_) {}
-  try { halnagadAutoStartToken = null; } catch (_) {}
+  try {
+    if (halnagadAutoStartToken
+        && halnagadAutoStartToken.acceptTimer518) {
+      clearInterval(halnagadAutoStartToken.acceptTimer518);
+    }
+    halnagadAutoStartToken = null;
+  } catch (_) {}
   try {
     if (typeof fcClearGate513 === 'function') {
       fcClearGate513('stopped', {
@@ -41732,6 +42076,121 @@ function fcBenefitPatch513() {
       ? JSON.parse(JSON.stringify(rec.halnagad)) : null,
   };
 }
+// (v4.9.516) Number auto-check on Auto-Fill press: mobile +
+// NID + BRN batches in parallel with captcha/gate, reusing
+// stored verdicts / in-flight joins / negative caches exactly
+// as landing does (bump landing so once-per-landing guards
+// pass; decided verdicts still skip network). Advisory only:
+// never blocks captcha/fill/save/submit. Benefit is the gate's
+// own bounded promise, summarised here, not rechecked.
+async function fcNumberPressCheck516(gate, benefitPromise) {
+  const headKey516 = gate ? gate.headKey : '';
+  const generation516 = gate ? gate.generation : 0;
+  if (typeof nidCheckEnabled === 'undefined' || !nidCheckEnabled) {
+    fcPressSummary516('নম্বর যাচাই: NID/BRN যাচাই Off — '
+      + 'number auto-check skipped', 'idle');
+    return { skipped: 'toggle-off' };
+  }
+  const data516 = state.lastExtracted;
+  if (!data516 || !data516.head) {
+    fcPressSummary516('নম্বর যাচাই: চলেনি — পরিবারের তথ্য নেই',
+      'err');
+    return { skipped: 'no-data' };
+  }
+  state._nidAutoCheckLanding = (state._nidAutoCheckLanding || 0) + 1;
+  const settle516 = (fn) => Promise.resolve()
+    .then(fn).catch(() => []);
+  const [mobileResults, , , benefit] = await Promise.all([
+    settle516(() => runMobileBatchCheck(data516)),
+    settle516(() => runNidBatchCheck(data516)),
+    settle516(() => runBrnBatchCheck(data516)),
+    Promise.resolve(benefitPromise).catch(() => null),
+  ]);
+  if (familyGeneration !== generation516
+      || fcHeadIdentityKey(state.lastExtracted) !== headKey516) {
+    return { skipped: 'family-changed' };
+  }
+  const parts516 = [];
+  const mobile516 = (mobileResults || []).filter(Boolean);
+  const belongs516 = mobile516.find(
+    (r) => r.verdict === 'belongs');
+  if (belongs516) {
+    parts516.push('mobile ✓ belongs to '
+      + (belongs516.name || 'family member'));
+  } else if (mobile516.length) {
+    const last516 = mobile516[mobile516.length - 1];
+    parts516.push('mobile '
+      + String(last516.text || last516.verdict || '')
+        .replace(/^[✓✗⚠]\s*/, ''));
+  } else {
+    parts516.push('mobile: no valid NID/mobile to check');
+  }
+  const count516 = (kind) => {
+    const people = kind === 'nid'
+      ? [{ record: data516.head, isHead: true },
+        ...((data516.family_members || []).map(
+          (m) => ({ record: m, isHead: false })))]
+      : ((data516.family_members || []).map(
+          (m) => ({ record: m, isHead: false })));
+    const out = { total: 0, correct: 0, mismatch: 0,
+      unverifiable: 0 };
+    for (const person of people) {
+      const rec = person.record;
+      if (!rec) continue;
+      const isBrn = String(rec.doc_type || '')
+        .toUpperCase().trim() === 'BRN';
+      if (kind === 'nid' && isBrn) continue;
+      if (kind === 'brn' && !isBrn) continue;
+      const chk = checkIdNumber(
+        identityRecordId(rec, person.isHead), rec.dob,
+        rec.doc_type);
+      const dob = parseNidDob(rec.dob);
+      if (!chk.ok || !chk.value || !dob) continue;
+      out.total++;
+      const map = kind === 'nid' ? nidCheckVerdicts
+        : brnCheckVerdicts;
+      const stored = map.get(chk.value);
+      const verdict = (stored
+        && storedVerdictMatchesDob(stored, dob))
+        ? stored.verdict : 'unverifiable';
+      if (verdict === 'correct') out.correct++;
+      else if (verdict === 'mismatch'
+          || verdict === 'not_found') out.mismatch++;
+      else out.unverifiable++;
+    }
+    return out;
+  };
+  for (const [kind, label] of [['nid', 'NID'], ['brn', 'BRN']]) {
+    const c = count516(kind);
+    if (!c.total) continue;
+    const seg = [];
+    if (c.correct) seg.push(c.correct + ' correct');
+    if (c.mismatch) seg.push(c.mismatch + ' mismatch');
+    if (c.unverifiable) {
+      seg.push(c.unverifiable + " couldn't verify");
+    }
+    parts516.push(label + ' ' + (seg.join(', ')
+      || "couldn't verify"));
+  }
+  const ben516 = benefit && benefit.timedOut515
+    ? { verdict: 'unverifiable', stillUnverified: 1 }
+    : (benefit || (gate && gate.benefit) || {});
+  if (ben516.known) {
+    parts516.push('benefit: known — halnagad');
+  } else if (ben516.verdict === 'none') {
+    parts516.push('benefit: none');
+  } else if (ben516.verdict === 'benefit'
+      || ben516.verdict === 'not_receiving') {
+    parts516.push('benefit: ' + ben516.verdict
+      + (ben516.program ? ' (' + ben516.program + ')' : ''));
+  } else {
+    parts516.push("benefit: couldn't verify");
+  }
+  const bad516 = parts516.some((x) => /mismatch|couldn't verify/.test(x));
+  fcPressSummary516('নম্বর যাচাই: ' + parts516.join(' · '),
+    bad516 ? 'err' : 'ok');
+  return { parts: parts516 };
+}
 function fcGateStopTicker515(gate) {
   if (gate && gate.ticker515) {
     clearInterval(gate.ticker515);
@@ -41755,10 +42214,13 @@ function fcGateStatus515(gate) {
       + Math.round(st.maxMs / 1000) + 's)');
   if (!pending.length) return;
   const remain = Math.max(0, 30 - elapsed);
+  const summaries516 = (gate.pressSummaries516 || []).length
+    ? ' · ' + gate.pressSummaries516.join(' · ') : '';
   setStatus((gate.waiting ? 'Filled — waiting to save: '
       : 'Filling… background: ')
     + pending.join(', ')
-    + ' — save gate max 30s (' + remain + 's left).',
+    + ' — save gate max 30s (' + remain + 's left).'
+    + summaries516,
     'loading', { force513: true });
 }
 function fcGateRace515(gate, key, label, maxMs, promise,
@@ -41849,6 +42311,9 @@ async function fcRunGate513(gate, opts) {
       'benefit check', 25000,
       Promise.resolve().then(() => fcBenefitGate513(gate)),
       { timedOut515: true });
+    // (v4.9.516) Number batches at once with captcha/gate;
+    // advisory summary only, never a gate input.
+    void fcNumberPressCheck516(gate, benefitPromise);
     const imagesPromise = fcGateRace515(gate, 'photos',
       'form photos', 15000,
       gate.imagesPromise || Promise.resolve(null),
@@ -42124,7 +42589,9 @@ async function triggerFormAutofillInner494(requestMode, resumeMeta, autofillMode
       knownAtClick: false, blobAtClick: false, blobSlots515: [],
       blobFailed: false, imagesPromise: null,
       badIdWarning: '', benefit: null, message: '',
+      pressSummaries516: [],
     };
+    fcPressSummaries516 = [];
     fcGate513 = gate513;
   }
   // (v4.9.515) Request keeps serial gates; Auto-Fill dispatch
