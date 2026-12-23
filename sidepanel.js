@@ -1050,7 +1050,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.523-live';
+const CURRENT_VERSION_TAG = 'v4.9.524-live';
 // (v4.9.243) Cross-Chrome-tab panel data (bookmarklet session
 // publish/seed); injector requirement unchanged from v4.9.242.
 // (v4.9.248) The panel requires injector v125. The bookmarklet
@@ -1059,7 +1059,7 @@ const CURRENT_VERSION_TAG = 'v4.9.523-live';
 // after an update — even when a bfcache/SPA restore resurrects
 // the old closure. The banner shows only while the replacement
 // is still loading.
-const EXPECTED_INJECTOR_VERSION = 'v378';
+const EXPECTED_INJECTOR_VERSION = 'v379';
 
 
 let injectorVersionKnown = '';
@@ -3756,46 +3756,82 @@ function benefitAutoCardIdFromProgram(programText) {
 }
 // Facilities arrive as ids, labels, {id}/{value} objects, a single
 // object, or an id-keyed map depending on source; normalize all.
+function fcGovBool524(value) {
+  if (typeof fcGovCardBool524 === 'function') return fcGovCardBool524(value);
+  if (value === true) return 1;
+  if (value === false) return 0;
+  if (value === undefined || value === null) return null;
+  const t = String(value).replace(/[০-৯]/g,
+    (d) => '০১২৩৪৫৬৭৮৯'.indexOf(d)).trim().toLowerCase();
+  if (t === '1' || t === 'true') return 1;
+  if (t === '0' || t === 'false') return 0;
+  return null;
+}
 function normalizeFacilityIds(raw) {
+  if (typeof fcGovCardSelected524 === 'function') {
+    return fcGovCardSelected524(raw).ids;
+  }
   const out = [];
   const push = (v) => {
     if (v === null || v === undefined || v === '') return;
     if (Array.isArray(v)) { v.forEach(push); return; }
     if (typeof v === 'object') {
+      const carriers = ['facilities_ids','facilities','facility_ids',
+        'gov_facility_ids','government_card_ids'];
+      if (carriers.some((k) => Object.prototype.hasOwnProperty.call(v, k))) {
+        carriers.forEach((k) => push(v[k]));
+        if (Array.isArray(v.benefit_card_ids)) push(v.benefit_card_ids);
+        return;
+      }
       const inner = v.id ?? v.value ?? v.facility_id ?? v.card_id
-        ?? v.lookup_id ?? v.gov_facility_id ?? v.name_en ?? v.name_bn ?? v.name ?? v.label;
-      if (inner !== undefined && inner !== null && inner !== '') { push(inner); return; }
+        ?? v.lookup_id ?? v.gov_facility_id ?? v.name_en ?? v.name_bn
+        ?? v.name ?? v.label;
+      if (inner !== undefined && inner !== null && inner !== '') {
+        push(inner); return;
+      }
       for (const k of Object.keys(v)) {
-        if (/^\d+$/.test(k) && v[k]) push(Number(k));
+        const kk = String(k).replace(/[০-৯]/g,
+          (d) => '০১২৩৪৫৬৭৮৯'.indexOf(d));
+        if (/^\d+$/.test(kk) && v[k]) push(Number(kk));
       }
       return;
     }
     if (typeof v === 'string') {
-      const t = v.trim();
-      if (t.startsWith('[')) {
-        try { const p = JSON.parse(t); if (Array.isArray(p)) { p.forEach(push); return; } } catch (_) {}
+      const t = v.replace(/[০-৯]/g,
+        (d) => '০১২৩৪৫৬৭৮৯'.indexOf(d)).trim();
+      if (t.startsWith('[') || t.startsWith('{')) {
+        try { push(JSON.parse(t)); return; } catch (_) {}
       } else if (/^\d+(?:\s*,\s*\d+)+$/.test(t)) {
         t.split(',').forEach(push); return;
+      } else if (!/^\d+$/.test(t)) {
+        const n = benefitAutoCardIdFromProgram(v);
+        if (n && !out.includes(n)) out.push(n);
+        return;
       }
+      v = t;
     }
-    let n = Number(v);
-    if (Number.isNaN(n) && typeof v === 'string') {
-      n = benefitAutoCardIdFromProgram(v)
-        || (/সমাজসেবা|ভাতা কার্ড|welfare|allowance/i.test(v) ? 162 : 0);
-    }
-    if (!Number.isNaN(n) && n > 0 && !out.includes(n)) out.push(n);
+    const n = Number(v);
+    if ([162,163,164,165,166,167,168,169,170,171,172].includes(n)
+        && !out.includes(n)) out.push(n);
   };
   push(raw);
   return out;
 }
 function strongBenefitCardProof(person) {
+  if (typeof fcGovCardProof524 === 'function') {
+    return fcGovCardProof524(person);
+  }
   const raw = (person && person.facilities_card_proof
     && typeof person.facilities_card_proof === 'object'
     && !Array.isArray(person.facilities_card_proof))
     ? person.facilities_card_proof : {};
   const proof = {};
   for (const k of Object.keys(raw)) {
-    if (raw[k] === 'hand-v239' || raw[k] === 'pulled-v239') proof[String(Number(k))] = raw[k];
+    const id = Number(String(k).replace(/[০-৯]/g,
+      (d) => '০১২৩৪৫৬৭৮৯'.indexOf(d)));
+    if ([162,163,164,165,166,167,168,169,170,171,172].includes(id)
+        && ['hand-v239','pulled-v239','website-pull-v524']
+          .includes(raw[k])) proof[String(id)] = raw[k];
   }
   return proof;
 }
@@ -3816,16 +3852,46 @@ function benefitEvidenceOf(person) {
 function sanitizeBenefitCards(person, opts) {
   if (!person || typeof person !== 'object') return false;
   const o = opts || {};
-  if ((String((person && person.benefit_status_source) || '').trim().toLowerCase() === 'beneficiary' && Number(person && person.benefit_status_code) !== 1)) {
-    const before423 = JSON.stringify([person.facilities_ids || null,
-      person.facilities_card_sources || null,
-      person.facilities_card_proof || null,
-      person.is_ssnp_covered, person.ssnp_explicit === true,
-      person.is_dss_training_or_financial_benefit,
-      person.dss_explicit === true, person.benefit_program || '',
-      person.benefit_card_id || 0, person.benefit_auto_card_id || 0]);
-    person.facilities_ids = []; person.facilities_card_sources = {};
-    delete person.facilities_card_proof;
+  const ids = normalizeFacilityIds(person);
+  const proofIn = strongBenefitCardProof(person);
+  const websiteIds = ids.filter((id) =>
+    proofIn[String(id)] === 'website-pull-v524');
+  const nonActive = (String((person && person.benefit_status_source) || '').trim().toLowerCase() === 'beneficiary' && Number(person && person.benefit_status_code) !== 1);
+  const beforeAll524 = JSON.stringify([
+    person.facilities_ids || null, person.facilities || null,
+    person.facilities_card_sources || null,
+    person.facilities_card_proof || null,
+    person.is_ssnp_covered, person.ssnp_explicit === true,
+    person.is_dss_training_or_financial_benefit,
+    person.dss_explicit === true, person.benefit_program || '',
+    person.benefit_card_id || 0, person.benefit_auto_card_id || 0,
+    person.gov_card_conflict524 || '',
+    person.facilities_card_hand_exact524 === true,
+    person.gov_card_website_exact_empty524 === true,
+    person.facilities_card_hand_deselected_ids || null]);
+  const clearAliases524 = () => {
+    for (const k of ['facilities','facility_ids','gov_facility_ids',
+      'government_card_ids']) delete person[k];
+    if (Array.isArray(person.benefit_card_ids)) {
+      delete person.benefit_card_ids;
+    }
+  };
+  if (nonActive) {
+    // (v524) Auto/hand/pulled-v239 clear as before. An identity-
+    // proven website-selected card is preserved exact with a
+    // named conflict instead of silently deleted.
+    person.facilities_ids = websiteIds.slice();
+    person.facilities_card_sources = Object.fromEntries(
+      websiteIds.map((id) => [String(id), 'pulled']));
+    if (websiteIds.length) {
+      person.facilities_card_proof = Object.fromEntries(
+        websiteIds.map((id) => [String(id), 'website-pull-v524']));
+      person.gov_card_conflict524 = 'non_receiving_selected';
+    } else {
+      delete person.facilities_card_proof;
+      delete person.gov_card_conflict524;
+    }
+    clearAliases524();
     person.is_ssnp_covered = 0; person.ssnp_explicit = false;
     person.benefit_ssnp_auto_no = true; person.benefit_ssnp_auto = false;
     person.is_dss_training_or_financial_benefit = 0;
@@ -3835,40 +3901,56 @@ function sanitizeBenefitCards(person, opts) {
     person.benefit_auto_card_id = 0;
     delete person.benefit_card_hand_deselected;
     delete person.benefit_card_hand_override;
-    return before423 !== JSON.stringify([person.facilities_ids,
-      person.facilities_card_sources, null, 0, false, 0, false,
-      '', 0, 0]);
+    return beforeAll524 !== JSON.stringify([
+      person.facilities_ids, person.facilities || null,
+      person.facilities_card_sources,
+      person.facilities_card_proof || null, 0, false, 0, false,
+      '', 0, 0, person.gov_card_conflict524 || '',
+      person.facilities_card_hand_exact524 === true,
+      person.gov_card_website_exact_empty524 === true,
+      person.facilities_card_hand_deselected_ids || null]);
   }
-  const valid = new Set([162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 172]);
-  const ids = normalizeFacilityIds(
-    person.facilities_ids !== undefined ? person.facilities_ids : person.facilities)
-    .filter(v => valid.has(v));
   const prevSources = (person.facilities_card_sources
     && typeof person.facilities_card_sources === 'object'
     && !Array.isArray(person.facilities_card_sources))
     ? person.facilities_card_sources : {};
-  const proofIn = strongBenefitCardProof(person);
   const ev = benefitEvidenceOf(person);
   let autoCardId = o.clearAuto ? 0
     : (Number(o.autoCardId || 0) || ev.cardId || 0);
-  // (v4.9.240) Absolute 162: a widow/disability/old-age/maternity
-  // programme with SSNP Yes selects exactly 162 — no extras, no
-  // stale suppression/provenance beside or instead of it. Only a
-  // hand SSNP No stands (below). Scholarship derives 168 first.
-  // (v4.9.339) A hand card correction (benefit_card_hand_override,
-  // set only by applyGovCardSelection when the hand pick differs
-  // from exactly [162]) wins over the absolute-162 auto rule —
-  // otherwise the correction dropdown could never select another
-  // card beside/instead of 162, nor deselect it. Without the flag
-  // the absolute rule is unchanged.
-  const absolute162 = !o.clearAuto && ev.programCardId === 162
+  const handExact524 = person.facilities_card_hand_exact524 === true;
+  const websiteEmpty524 =
+    person.gov_card_website_exact_empty524 === true && !websiteIds.length;
+  const exactSelected524 = websiteIds.length > 0
+    || handExact524 || websiteEmpty524;
+  // Absolute 162 programme rule stands only without an exact
+  // website/hand selected set. Website [162,164] or [163] and a
+  // hand deselection are never forced back to exactly [162].
+  const absolute162 = !o.clearAuto && !exactSelected524
+    && ev.programCardId === 162
     && person.benefit_card_hand_override !== true;
   if (absolute162) autoCardId = 162;
-  const evidence = !o.clearAuto && !!(o.benefitEvidence || ev.evidence || autoCardId);
-  const handSsnpNo = person.ssnp_explicit === true && Number(person.is_ssnp_covered) === 0;
+  const evidence = !o.clearAuto
+    && !!(o.benefitEvidence || ev.evidence || autoCardId);
+  const ssnpBool524 = fcGovBool524(person.is_ssnp_covered);
+  if (ssnpBool524 !== null) person.is_ssnp_covered = ssnpBool524;
+  const dssBool524 = fcGovBool524(
+    person.is_dss_training_or_financial_benefit
+    ?? person.is_dss_training);
+  if (dssBool524 !== null) {
+    person.is_dss_training_or_financial_benefit = dssBool524;
+  }
+  const handSsnpNo = person.ssnp_explicit === true
+    && ssnpBool524 === 0;
+  const deselected524 = Array.isArray(
+    person.facilities_card_hand_deselected_ids)
+    ? person.facilities_card_hand_deselected_ids.map(Number)
+      .filter((id) => [162,163,164,165,166,167,168,169,170,171,172]
+        .includes(id)) : [];
   let suppressed = !!autoCardId
-    && Number(person.benefit_card_hand_deselected || 0) === autoCardId;
-  if (suppressed && proofIn[String(autoCardId)]) suppressed = false;
+    && (Number(person.benefit_card_hand_deselected || 0) === autoCardId
+      || deselected524.includes(autoCardId));
+  if (suppressed && proofIn[String(autoCardId)]
+      && !handExact524 && !websiteEmpty524) suppressed = false;
   if (absolute162 && !handSsnpNo) suppressed = false;
   const kept = [];
   const sources = {};
@@ -3876,10 +3958,17 @@ function sanitizeBenefitCards(person, opts) {
   if (!handSsnpNo && absolute162) {
     kept.push(162);
     sources['162'] = 'auto';
-  } else if (!handSsnpNo) {
+  } else if (!handSsnpNo || websiteIds.length) {
     for (const id of ids) {
       const strong = proofIn[String(id)];
-      if (evidence && autoCardId && id === autoCardId && !strong) {
+      if (exactSelected524) {
+        if (strong) {
+          kept.push(id);
+          proof[String(id)] = strong;
+          sources[String(id)] = strong === 'hand-v239'
+            ? 'hand' : 'pulled';
+        }
+      } else if (evidence && autoCardId && id === autoCardId && !strong) {
         if (!suppressed) { kept.push(id); sources[String(id)] = 'auto'; }
       } else if (strong) {
         kept.push(id);
@@ -3889,40 +3978,44 @@ function sanitizeBenefitCards(person, opts) {
           && (!o.clearAuto || prevSources[String(id)] === 'hand'
             || prevSources[String(id)] === 'pulled')) {
         kept.push(id);
-        if (prevSources[String(id)] === 'hand' || prevSources[String(id)] === 'pulled') {
+        if (prevSources[String(id)] === 'hand'
+            || prevSources[String(id)] === 'pulled') {
           sources[String(id)] = prevSources[String(id)];
         }
       }
-      // Evidence + weak/unknown extra, or a stale auto-source card
-      // with no evidence: dropped, never displayed or sent.
     }
-    if (evidence && autoCardId && !suppressed && !kept.includes(autoCardId)) {
+    if (!exactSelected524 && evidence && autoCardId && !suppressed
+        && !kept.includes(autoCardId)) {
       kept.push(autoCardId);
       sources[String(autoCardId)] = 'auto';
     }
   }
   const autoKept = !!(evidence && autoCardId && kept.includes(autoCardId)
     && sources[String(autoCardId)] === 'auto');
-  const before = JSON.stringify([person.facilities_ids || null, prevSources,
-    person.facilities_card_proof || null, person.benefit_auto_card_id || 0,
-    person.is_ssnp_covered, person.ssnp_explicit === true,
-    person.benefit_card_hand_deselected || 0,
-    person.is_dss_training_or_financial_benefit, person.dss_explicit === true,
-    person.benefit_card_id || 0]);
   person.facilities_ids = kept;
+  clearAliases524();
   person.facilities_card_sources = sources;
   if (Object.keys(proof).length) person.facilities_card_proof = proof;
   else delete person.facilities_card_proof;
   person.benefit_auto_card_id = autoKept ? autoCardId : 0;
-  if (handSsnpNo) {
+  if (websiteIds.length && ssnpBool524 === 0) {
+    person.gov_card_conflict524 = 'ssnp_no_selected';
+  } else {
+    delete person.gov_card_conflict524;
+  }
+  if (handSsnpNo && !websiteIds.length) {
     const clearedAuto = autoCardId || ev.cardId;
     if (clearedAuto) person.benefit_card_hand_deselected = clearedAuto;
-  } else if (kept.length && Number(person.is_ssnp_covered) !== 1) {
+  } else if (kept.length && ssnpBool524 === null) {
+    person.is_ssnp_covered = 1;
+    person.ssnp_explicit = true;
+  } else if (kept.length && ssnpBool524 !== 1
+      && !websiteIds.length) {
     person.is_ssnp_covered = 1;
     person.ssnp_explicit = true;
   }
-  // DSS Yes follows card 162 unless a hand-explicit DSS No stands.
-  if (!handSsnpNo && absolute162 && kept.includes(162) && Number(person.is_ssnp_covered) === 1
+  if (!handSsnpNo && absolute162 && kept.includes(162)
+      && Number(person.is_ssnp_covered) === 1
       && Number(person.is_dss_training_or_financial_benefit) !== 1
       && !(person.dss_explicit === true
         && Number(person.is_dss_training_or_financial_benefit) === 0)) {
@@ -3939,13 +4032,19 @@ function sanitizeBenefitCards(person, opts) {
       && proofIn[String(autoCardId)]) {
     delete person.benefit_card_hand_deselected;
   }
-  const after = JSON.stringify([person.facilities_ids, person.facilities_card_sources,
-    person.facilities_card_proof || null, person.benefit_auto_card_id || 0,
+  const afterAll524 = JSON.stringify([
+    person.facilities_ids, person.facilities || null,
+    person.facilities_card_sources,
+    person.facilities_card_proof || null,
     person.is_ssnp_covered, person.ssnp_explicit === true,
-    person.benefit_card_hand_deselected || 0,
-    person.is_dss_training_or_financial_benefit, person.dss_explicit === true,
-    person.benefit_card_id || 0]);
-  return before !== after;
+    person.is_dss_training_or_financial_benefit,
+    person.dss_explicit === true, person.benefit_program || '',
+    person.benefit_card_id || 0, person.benefit_auto_card_id || 0,
+    person.gov_card_conflict524 || '',
+    person.facilities_card_hand_exact524 === true,
+    person.gov_card_website_exact_empty524 === true,
+    person.facilities_card_hand_deselected_ids || null]);
+  return beforeAll524 !== afterAll524;
 }
 function sanitizeBenefitCardsInData(data) {
   if (!data || typeof data !== 'object') return false;
@@ -4337,15 +4436,23 @@ function normalizeBenefitProvenance(person, src, prev, cardOrigin, opts) {
       'benefit_status_program','benefit_status_code',
       'benefit_status_label'].some((k) =>
         Object.prototype.hasOwnProperty.call(src, k)));
+  const srcGov524 = src
+    ? (typeof fcGovCardSelected524 === 'function'
+      ? fcGovCardSelected524(src)
+      : { ids: normalizeFacilityIds(src), invalid: [],
+          present: ['facilities_ids','facilities','facility_ids',
+            'gov_facility_ids','government_card_ids']
+            .some((k) => Object.prototype.hasOwnProperty.call(src, k)) })
+    : { ids: [], invalid: [], present: false };
   const memberBlankPull = String(o.source || '') === 'pull'
     && o.isHead === false && src
-    && (src.is_ssnp_covered === 0 || src.is_ssnp_covered === '0')
-    && ((Array.isArray(src.facilities_ids)
-        && !src.facilities_ids.length)
-      || (Array.isArray(src.facilities) && !src.facilities.length));
+    && fcGovBool524(src.is_ssnp_covered) === 0
+    && srcGov524.present && !srcGov524.ids.length;
   const ownEmptyBenefit = !!(src && [
       'benefit_program','benefit_card_id','facilities_ids',
-      'facilities','ssnp_explicit','benefit_status_source',
+      'facilities','facility_ids','gov_facility_ids',
+      'government_card_ids','gov_card_source524',
+      'ssnp_explicit','benefit_status_source',
       'benefit_status_program','benefit_status_label',
       'benefit_ssnp_auto','benefit_dss_auto',
       'benefit_ssnp_auto_no','benefit_dss_auto_no']
@@ -4359,9 +4466,8 @@ function normalizeBenefitProvenance(person, src, prev, cardOrigin, opts) {
         && (explicitStatusCarrier || ownEmptyBenefit))
       || memberBlankPull
       || (o.isHead === false && ownEmptyBenefit
-        && (src.is_ssnp_covered === 0
-          || src.is_ssnp_covered === '0'
-          || Array.isArray(src.facilities_ids))));
+        && (fcGovBool524(src.is_ssnp_covered) === 0
+          || srcGov524.present)));
   const pick = (flag) => {
     const autoNo = flag === 'ssnp_explicit'
       ? 'benefit_ssnp_auto_no' : 'benefit_dss_auto_no';
@@ -4376,15 +4482,20 @@ function normalizeBenefitProvenance(person, src, prev, cardOrigin, opts) {
   // would read as a hand No and clear them in the sanitize gate.
   person.ssnp_explicit = pick('ssnp_explicit');
   person.dss_explicit = pick('dss_explicit');
-  for (const k of ['benefit_program','benefit_card_id','benefit_is_disability','benefit_card_hand_deselected','benefit_card_hand_override','health_explicit','disabled_explicit','benefit_status_code','benefit_status_label','benefit_status_source','benefit_status_program','benefit_status_at','benefit_migratable','benefit_can_offer','can_offer_migrate','migratable','canOffer','benefit_ssnp_auto','benefit_dss_auto','benefit_ssnp_auto_no','benefit_dss_auto_no','benefit_disability_auto','benefit_health_auto','benefit_health_prev','benefit_marital_auto','benefit_marital_prev','benefit_auto_card_id','benefit_unverified']) {
+  for (const k of ['benefit_program','benefit_card_id','benefit_is_disability','benefit_card_hand_deselected','benefit_card_hand_override','health_explicit','disabled_explicit','benefit_status_code','benefit_status_label','benefit_status_source','benefit_status_program','benefit_status_at','benefit_migratable','benefit_can_offer','can_offer_migrate','migratable','canOffer','benefit_ssnp_auto','benefit_dss_auto','benefit_ssnp_auto_no','benefit_dss_auto_no','benefit_disability_auto','benefit_health_auto','benefit_health_prev','benefit_marital_auto','benefit_marital_prev','benefit_auto_card_id','benefit_unverified','gov_card_source524','gov_card_conflict524','gov_card_website_exact_empty524','gov_card_invalid_ids524','facilities_card_hand_exact524','facilities_card_hand_deselected_ids','ssnp_website_exact524','dss_website_exact524']) {
     // Blank Pull same head is authoritative none: no prev merge
     // for benefit carriers (hand explicit flags still carry).
-    const benefitKey = k.startsWith('benefit_');
+    const benefitKey = k.startsWith('benefit_')
+      || ['gov_card_source524','gov_card_conflict524',
+        'gov_card_website_exact_empty524','gov_card_invalid_ids524',
+        'facilities_card_hand_exact524','ssnp_website_exact524',
+        'dss_website_exact524'].includes(k);
     const v = (src && src[k] !== undefined) ? src[k]
       : (blankPull && benefitKey ? undefined
         : (prev ? prev[k] : undefined));
-    if (v !== undefined) person[k] = v;
-    else if (blankPull && benefitKey) delete person[k];
+    if (v !== undefined) {
+      person[k] = Array.isArray(v) ? v.slice() : v;
+    } else if (blankPull && benefitKey) delete person[k];
   }
   if (blankPull) {
     // Preserve auto side-effect markers from prev only so the
@@ -4425,15 +4536,21 @@ function normalizeBenefitProvenance(person, src, prev, cardOrigin, opts) {
   else delete person.facilities_card_proof;
   const originRec = cardOrigin === 'prev' ? prev
     : cardOrigin === 'src' ? src
-    : ((src && ((Array.isArray(src.facilities_ids) && src.facilities_ids.length)
+    : ((src && (srcGov524.present
         || (src.facilities_card_sources && typeof src.facilities_card_sources === 'object'))) ? src : prev);
   const originSources = (originRec && originRec.facilities_card_sources
     && typeof originRec.facilities_card_sources === 'object'
     && !Array.isArray(originRec.facilities_card_sources))
     ? originRec.facilities_card_sources : null;
-  const ids = normalizeFacilityIds(
-    person.facilities_ids !== undefined ? person.facilities_ids : person.facilities);
+  const ids = cardOrigin === 'src' && src
+    ? srcGov524.ids.slice()
+    : normalizeFacilityIds(person);
   person.facilities_ids = ids;
+  for (const k524 of ['facilities','facility_ids','gov_facility_ids',
+    'government_card_ids']) delete person[k524];
+  if (Array.isArray(person.benefit_card_ids)) {
+    delete person.benefit_card_ids;
+  }
   const sources = {};
   for (const id of ids) {
     const v = originSources ? originSources[String(id)] : undefined;
@@ -4581,34 +4698,44 @@ function normalizeBenefitProvenance(person, src, prev, cardOrigin, opts) {
       person.benefit_unverified = true;
     }
   }
-  // Qualifying Pull (v4.9.239): first contact, no benefit evidence
-  // in prev, no stored benefit verdict, no halnagad beneficiary in
-  // the same pull, and the pulled record itself carries no benefit
-  // fields. Only then do the website's own cards earn strong
-  // pulled proof. A Pull after benefit evidence never launders
-  // website extras (163/164/165) into proven cards. Session and
-  // import restores never qualify — their proof must already be
-  // strong in the record.
-  const srcEvidence = benefitEvidenceOf(src).evidence;
-  const prevEvidence = benefitEvidenceOf(prev).evidence;
+  // (v524) Identity-proven website Pull selected cards earn
+  // website-pull-v524 proof for normal live row, halnagad /show,
+  // and identity-matched halnagad live row. Previous/stored
+  // benefit evidence cannot drop them or add an unselected auto
+  // card beside them. Exact website empty also stands.
   const source = o.source || (cardOrigin === 'src' ? 'pull' : '');
-  const qualifyingPull = source === 'pull' && cardOrigin === 'src' && !!src
-    && !srcEvidence && !prevEvidence && !storedBenefit
-    && !o.halnagadBeneficiary && !o.halnagadNotReceiving
-    && !(String((person && person.benefit_status_source) || '').trim().toLowerCase() === 'beneficiary' && Number(person && person.benefit_status_code) !== 1)
-    && !(String((src && src.benefit_status_source) || '').trim().toLowerCase() === 'beneficiary' && Number(src && src.benefit_status_code) !== 1)
-    && !(stored && ['not_receiving','application','application_only'].includes(stored.verdict))
-    && !src.benefit_status_source && !src.benefit_status_program
-    && (src.benefit_status_code === undefined
-      || src.benefit_status_code === null || src.benefit_status_code === '');
-  if (qualifyingPull) {
+  const websitePull524 = source === 'pull' && cardOrigin === 'src'
+    && !!src && ['normal-live-row','halnagad-show',
+      'halnagad-live-row'].includes(String(src.gov_card_source524 || ''));
+  if (websitePull524) {
     const p = strongBenefitCardProof(person);
     for (const id of ids) {
-      if (!p[String(id)]) p[String(id)] = 'pulled-v239';
-      sources[String(id)] = p[String(id)] === 'hand-v239' ? 'hand' : 'pulled';
+      p[String(id)] = 'website-pull-v524';
+      sources[String(id)] = 'pulled';
     }
     if (Object.keys(p).length) person.facilities_card_proof = p;
+    else delete person.facilities_card_proof;
     person.facilities_card_sources = sources;
+    person.gov_card_source524 = src.gov_card_source524;
+    if (Array.isArray(src.gov_card_invalid_ids524)
+        && src.gov_card_invalid_ids524.length) {
+      person.gov_card_invalid_ids524 =
+        src.gov_card_invalid_ids524.slice();
+    } else delete person.gov_card_invalid_ids524;
+    delete person.facilities_card_hand_exact524;
+    if (ids.length) {
+      delete person.gov_card_website_exact_empty524;
+      if (Array.isArray(person.facilities_card_hand_deselected_ids)) {
+        person.facilities_card_hand_deselected_ids =
+          person.facilities_card_hand_deselected_ids
+            .filter((id) => !ids.includes(Number(id)));
+        if (!person.facilities_card_hand_deselected_ids.length) {
+          delete person.facilities_card_hand_deselected_ids;
+        }
+      }
+    } else {
+      person.gov_card_website_exact_empty524 = true;
+    }
   }
   if (blankPull && typeof settleBenefitRecord === 'function') {
     settleBenefitRecord(person, { verdict: 'none', noStamp: true });
@@ -4618,7 +4745,11 @@ function normalizeBenefitProvenance(person, src, prev, cardOrigin, opts) {
 }
 function syncDssFromGovCards(person, force) {
   if (!person) return false;
-  const ids = Array.isArray(person.facilities_ids) ? person.facilities_ids.map(v => Number(v)) : [];
+  if (!force && person.dss_website_exact524 === true
+      && fcGovBool524(person.is_dss_training_or_financial_benefit) === 0) {
+    return false;
+  }
+  const ids = normalizeFacilityIds(person);
   if (Number(person.is_ssnp_covered) === 1 && ids.includes(162)
       && Number(person.is_dss_training_or_financial_benefit) !== 1) {
     // A hand-picked DSS No stands against derivation (halnagad /
@@ -4634,8 +4765,11 @@ function syncDssFromGovCards(person, force) {
   return false;
 }
 function applyGovCardSelection(person, prevIds, nextIds) {
-  const prev = [...new Set((Array.isArray(prevIds) ? prevIds : []).map(v => Number(v)))];
-  const next = [...new Set((Array.isArray(nextIds) ? nextIds : []).map(v => Number(v)).filter(v => !Number.isNaN(v)))];
+  const valid524 = [162,163,164,165,166,167,168,169,170,171,172];
+  const prev = [...new Set((Array.isArray(prevIds) ? prevIds : [])
+    .map(v => Number(v)).filter((v) => valid524.includes(v)))];
+  const next = [...new Set((Array.isArray(nextIds) ? nextIds : [])
+    .map(v => Number(v)).filter((v) => valid524.includes(v)))];
   // (v4.9.339) Hand correction wins: a picked card implies SSNP Yes
   // (even over a hand SSNP No — the viewer modal shows the card row
   // either way, and sanitize cleared the pick under handSsnpNo),
@@ -4686,7 +4820,35 @@ function applyGovCardSelection(person, prevIds, nextIds) {
       && !prev.includes(Number(person.benefit_card_hand_deselected || 0))) {
     delete person.benefit_card_hand_deselected;
   }
+  {
+    const removed524 = prev.filter((id) => !next.includes(id));
+    const added524 = next.filter((id) => !prev.includes(id));
+    const deselected524 = new Set(Array.isArray(
+      person.facilities_card_hand_deselected_ids)
+      ? person.facilities_card_hand_deselected_ids.map(Number)
+        .filter((id) => valid524.includes(id)) : []);
+    removed524.forEach((id) => deselected524.add(id));
+    added524.forEach((id) => deselected524.delete(id));
+    if (deselected524.size) {
+      person.facilities_card_hand_deselected_ids =
+        [...deselected524];
+    } else delete person.facilities_card_hand_deselected_ids;
+    if (removed524.length || added524.length) {
+      // Hand exact set: derivation cannot add an unselected card
+      // beside hand/website cards or after deselecting the sole
+      // pulled card.
+      person.facilities_card_hand_exact524 = true;
+      delete person.gov_card_website_exact_empty524;
+      delete person.gov_card_conflict524;
+      if (next.length) person.gov_card_source524 = 'hand';
+    }
+  }
   person.facilities_ids = next;
+  for (const k524 of ['facilities','facility_ids','gov_facility_ids',
+    'government_card_ids']) delete person[k524];
+  if (Array.isArray(person.benefit_card_ids)) {
+    delete person.benefit_card_ids;
+  }
   person.facilities_card_sources = sources;
   if (Object.keys(proof).length) person.facilities_card_proof = proof;
   else delete person.facilities_card_proof;
@@ -15991,6 +16153,44 @@ function handleIncomingMessages(e) {
         if (proof519.nomineePopulated) {
           msg519 += ' Nominee present on website — not filled/sent.';
         }
+        {
+          const gov524 = proof519.govCard524 || {};
+          const headCount524 = normalizeFacilityIds(
+            state.lastExtracted.head).length;
+          const memberCount524 = (state.lastExtracted.family_members || [])
+            .reduce((n, m) => n + normalizeFacilityIds(m).length, 0);
+          msg519 += ' Govt Card pulled exact: head ' + headCount524
+            + ', members ' + memberCount524 + '.';
+          const sources524 = gov524.sources || {};
+          const sourceParts524 = [];
+          if (sources524['halnagad-show']) {
+            sourceParts524.push('halnagad /show '
+              + sources524['halnagad-show']);
+          }
+          if (sources524['halnagad-live-row']) {
+            sourceParts524.push('live website row '
+              + sources524['halnagad-live-row']);
+          }
+          if (sources524['normal-live-row']) {
+            sourceParts524.push('normal live row '
+              + sources524['normal-live-row']);
+          }
+          if (sourceParts524.length) {
+            msg519 += ' Govt Card source: '
+              + sourceParts524.join(', ') + '.';
+          }
+          if (Array.isArray(gov524.invalid) && gov524.invalid.length) {
+            msg519 += ' Govt Card invalid ID dropped: '
+              + gov524.invalid.join(', ') + '.';
+          }
+          const conflicts524 = [state.lastExtracted.head,
+            ...(state.lastExtracted.family_members || [])]
+            .filter((r) => r && r.gov_card_conflict524).length;
+          if (conflicts524) {
+            msg519 += ' Govt Card conflict kept exact for correction: '
+              + conflicts524 + ' person(s).';
+          }
+        }
         if (fcPullPhotoNote521) {
           msg519 += fcPullPhotoNote521;
           fcPullPhotoNote521 = '';
@@ -18676,8 +18876,21 @@ function clearAutoBenefitCard(rec, opts423) {
   if (!rec) return;
   if ((opts423 && opts423.absolute423)
       || (String((rec && rec.benefit_status_source) || '').trim().toLowerCase() === 'beneficiary' && Number(rec && rec.benefit_status_code) !== 1)) {
-    rec.facilities_ids = []; rec.facilities_card_sources = {};
-    delete rec.facilities_card_proof;
+    const websiteIds524 = normalizeFacilityIds(rec).filter((id) =>
+      strongBenefitCardProof(rec)[String(id)] === 'website-pull-v524');
+    rec.facilities_ids = websiteIds524.slice();
+    rec.facilities_card_sources = Object.fromEntries(
+      websiteIds524.map((id) => [String(id), 'pulled']));
+    if (websiteIds524.length) {
+      rec.facilities_card_proof = Object.fromEntries(
+        websiteIds524.map((id) => [String(id), 'website-pull-v524']));
+      rec.gov_card_conflict524 = 'non_receiving_selected';
+    } else {
+      delete rec.facilities_card_proof;
+      delete rec.gov_card_conflict524;
+    }
+    for (const k524 of ['facilities','facility_ids','gov_facility_ids',
+      'government_card_ids']) delete rec[k524];
     rec.is_ssnp_covered = 0; rec.ssnp_explicit = false;
     rec.benefit_ssnp_auto_no = true; rec.benefit_ssnp_auto = false;
     rec.is_dss_training_or_financial_benefit = 0;
@@ -18707,15 +18920,18 @@ function clearAutoBenefitCard(rec, opts423) {
   const kept = Array.isArray(rec.facilities_ids) ? rec.facilities_ids.map(Number) : [];
   const keptHandCard = kept.some(id => proof[String(id)]
     || sources[String(id)] === 'hand' || sources[String(id)] === 'pulled');
-  if (keptHandCard) {
+  if (keptHandCard && !rec.gov_card_conflict524) {
     rec.is_ssnp_covered = 1; rec.ssnp_explicit = true;
     delete rec.benefit_ssnp_auto_no;
-  } else if (autoSsnp && Number(rec.is_ssnp_covered) === 1) {
+  } else if (autoSsnp && Number(rec.is_ssnp_covered) === 1
+      && !rec.gov_card_conflict524) {
     rec.is_ssnp_covered = 0; rec.ssnp_explicit = false;
     rec.benefit_ssnp_auto_no = true;
   }
   rec.benefit_ssnp_auto = false;
   if (!(keptHandCard && kept.includes(162)) && autoDss
+      && !rec.gov_card_conflict524
+      && rec.dss_website_exact524 !== true
       && Number(rec.is_dss_training_or_financial_benefit) === 1) {
     rec.is_dss_training_or_financial_benefit = 0;
     rec.dss_explicit = false;
@@ -18860,7 +19076,7 @@ function settleBenefitRecord(record, out) {
 // benefit-note DOM sync, so display always mirrors the record.
 function paintGovCardSelect(selectEl, ids) {
   if (!selectEl || !selectEl.options) return;
-  const wanted = new Set((Array.isArray(ids) ? ids : []).map(v => String(Number(v))));
+  const wanted = new Set(normalizeFacilityIds(ids).map(v => String(v)));
   Array.from(selectEl.options).forEach(o => {
     const base = o.dataset && o.dataset.baseLabel
       ? o.dataset.baseLabel : String(o.textContent || '').replace(/^✓\s*/, '');
@@ -18895,10 +19111,20 @@ function syncBenefitCardDom(cardEl, rec) {
   setSel('health_condition_id', rec.health_condition_id);
   const fac = cardEl.querySelector('[data-field="facilities_ids"]');
   if (fac) {
-    const ids = (Array.isArray(rec.facilities_ids) ? rec.facilities_ids : []).map(Number);
+    const ids = normalizeFacilityIds(rec);
     paintGovCardSelect(fac, ids);
     const row = fac.closest ? fac.closest('.record-row') : null;
-    if (row) row.style.display = Number(rec.is_ssnp_covered) === 1 ? '' : 'none';
+    if (row) {
+      row.style.display = (fcGovBool524(rec.is_ssnp_covered) === 1
+        || ids.length) ? '' : 'none';
+      if (row.dataset) {
+        row.dataset.govCardConflict = rec.gov_card_conflict524 || '';
+      }
+      row.title = rec.gov_card_conflict524
+        ? 'Govt Card conflict: ' + rec.gov_card_conflict524
+          + ' — selected card kept exact for correction.'
+        : '';
+    }
   }
 }
 function paintBenefitNote(cardEl, rec, result, opts) {
@@ -24668,7 +24894,7 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
     // (v4.9.239) Sanitize before DOM build: the select is built
     // from the invariant list only, never a grown stored list.
     sanitizeBenefitCards(targetObj);
-    const curIds = Array.isArray(targetObj.facilities_ids) ? targetObj.facilities_ids.map(v => String(v)) : [];
+    const curIds = normalizeFacilityIds(targetObj).map(v => String(v));
     paintGovCardSelect(inputEl, curIds);
     // (v4.9.339) Diff-based hand correction. The old guard reverted
     // any change toggling != 1 card or arriving on stale shownIds —
@@ -24683,7 +24909,7 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
     // extras: only the diff the hand actually made is applied, and
     // sanitize/proof rules run inside applyGovCardSelection.
     inputEl.addEventListener('change', () => {
-      const prevIds = (Array.isArray(targetObj.facilities_ids) ? targetObj.facilities_ids : []).map(Number);
+      const prevIds = normalizeFacilityIds(targetObj);
       const shownIds = String((inputEl.dataset && inputEl.dataset.selectedIds) || '')
         .split(',').map(v => Number(v)).filter(v => v > 0);
       const domIds = Array.from(inputEl.selectedOptions).map(o => Number(o.value));
@@ -24767,7 +24993,7 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
       o.value = v; o.textContent = l;
       inputEl.appendChild(o);
     });
-    inputEl.value = (targetObj[f.key] === 0 || targetObj[f.key] === 1 || targetObj[f.key] === '0' || targetObj[f.key] === '1') ? String(targetObj[f.key]) : (f.key === 'is_abroad' ? '0' : '');
+    inputEl.value = fcGovBool524(targetObj[f.key]) !== null ? String(fcGovBool524(targetObj[f.key])) : (f.key === 'is_abroad' ? '0' : '');
     inputEl.addEventListener('change', (e) => {
       const v = e.target.value;
       // Country income (v4.9.173): capture the OLD guess ranges
@@ -24830,14 +25056,30 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
             || Number(targetObj.benefit_card_id || 0)
             || benefitAutoCardIdFromProgram(benefitProgramTextOf(targetObj));
           if (clearedAuto) targetObj.benefit_card_hand_deselected = clearedAuto;
+          const removed524 = normalizeFacilityIds(targetObj);
+          if (removed524.length) {
+            targetObj.facilities_card_hand_deselected_ids =
+              [...new Set([...(Array.isArray(
+                targetObj.facilities_card_hand_deselected_ids)
+                ? targetObj.facilities_card_hand_deselected_ids : []),
+                ...removed524])];
+          }
           targetObj.facilities_ids = [];
           targetObj.facilities_card_sources = {};
           delete targetObj.facilities_card_proof;
           delete targetObj.benefit_card_hand_override;
+          targetObj.facilities_card_hand_exact524 = true;
+          delete targetObj.gov_card_website_exact_empty524;
+          delete targetObj.gov_card_conflict524;
+          delete targetObj.ssnp_website_exact524;
+          targetObj.gov_card_source524 = 'hand';
           targetObj.benefit_auto_card_id = 0;
           if (facSel) paintGovCardSelect(facSel, []);
           if (facRow) facRow.style.display = 'none';
         } else if (v === '1') {
+          delete targetObj.ssnp_website_exact524;
+          delete targetObj.facilities_card_hand_exact524;
+          delete targetObj.gov_card_website_exact_empty524;
           if (facRow) facRow.style.display = '';
           // (v4.9.240) SSNP Yes on a 162 programme selects exactly
           // 162 at once (stale suppression cleared by the gate).
@@ -30278,6 +30520,11 @@ const FC_PRESERVE_KEYS = [
   'education_status_id', 'literacy_id', 'is_currently_student',
   'is_ssnp_covered', 'ssnp_explicit', 'facilities_ids',
   'facilities_card_sources', 'facilities_card_proof',
+  'gov_card_source524', 'gov_card_conflict524',
+  'gov_card_website_exact_empty524', 'gov_card_invalid_ids524',
+  'facilities_card_hand_exact524',
+  'facilities_card_hand_deselected_ids',
+  'ssnp_website_exact524', 'dss_website_exact524',
   'benefit_program', 'benefit_card_id', 'benefit_is_disability',
   'benefit_status_code', 'benefit_status_label',
   'benefit_status_source', 'benefit_status_program',
@@ -30422,7 +30669,12 @@ function fcPreservePersonValues(result, raw, prev, preserveOrder, source) {
     const rawHas = (k) => !blank(rawRec[k]);
     const BENEFIT_KEYS = ['is_ssnp_covered','ssnp_explicit',
       'facilities_ids','facilities_card_sources',
-      'facilities_card_proof','benefit_program','benefit_card_id',
+      'facilities_card_proof','gov_card_source524',
+      'gov_card_conflict524','gov_card_website_exact_empty524',
+      'gov_card_invalid_ids524','facilities_card_hand_exact524',
+      'facilities_card_hand_deselected_ids',
+      'ssnp_website_exact524','dss_website_exact524',
+      'benefit_program','benefit_card_id',
       'benefit_is_disability','benefit_status_code',
       'benefit_status_label','benefit_status_source',
       'benefit_status_program','benefit_ssnp_auto',
@@ -31317,32 +31569,46 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
     delete head.income_explicit;
   }
   if (head.income_explicit === true) delete head.income;
-  if (preserveOrder && (h.is_ssnp_covered === 0 || h.is_ssnp_covered === 1 || h.is_ssnp_covered === '0' || h.is_ssnp_covered === '1')) {
-    head.is_ssnp_covered = Number(h.is_ssnp_covered);
-  } else if (headPrev && (headPrev.is_ssnp_covered === 0 || headPrev.is_ssnp_covered === 1)) {
-    head.is_ssnp_covered = Number(headPrev.is_ssnp_covered);
-  } else {
-    head.is_ssnp_covered = 0;
+  {
+    const ssnp524 = preserveOrder ? fcGovBool524(h.is_ssnp_covered) : null;
+    const prevSsnp524 = headPrev
+      ? fcGovBool524(headPrev.is_ssnp_covered) : null;
+    head.is_ssnp_covered = ssnp524 !== null ? ssnp524
+      : (prevSsnp524 !== null ? prevSsnp524 : 0);
+    if (ssnp524 !== null && h.gov_card_source524) {
+      head.ssnp_website_exact524 = true;
+    }
   }
   let headCardOrigin = null;
-  // (v4.9.239) An empty facilities_ids array is authoritative —
-  // prev cards only fill an ABSENT key, never resurrect extras
-  // over a website/panel empty list.
-  if (preserveOrder && (h.facilities_ids !== undefined || h.facilities !== undefined)) {
-    head.facilities_ids = legacyIds(h.facilities_ids !== undefined ? h.facilities_ids : h.facilities, typeof GOV_CARD_OPTIONS !== 'undefined' ? GOV_CARD_OPTIONS : null);
+  const headGov524 = preserveOrder
+    ? (typeof fcGovCardSelected524 === 'function'
+      ? fcGovCardSelected524(h)
+      : { ids: normalizeFacilityIds(h), present: false }) : null;
+  const headPrevGov524 = headPrev
+    ? (typeof fcGovCardSelected524 === 'function'
+      ? fcGovCardSelected524(headPrev)
+      : { ids: normalizeFacilityIds(headPrev), present: false }) : null;
+  if (preserveOrder && headGov524.present) {
+    head.facilities_ids = headGov524.ids.slice();
     headCardOrigin = 'src';
-  } else if (headPrev && (headPrev.facilities_ids !== undefined || headPrev.facilities !== undefined)) {
-    head.facilities_ids = legacyIds(headPrev.facilities_ids !== undefined ? headPrev.facilities_ids : headPrev.facilities, typeof GOV_CARD_OPTIONS !== 'undefined' ? GOV_CARD_OPTIONS : null);
+  } else if (headPrev && headPrevGov524.present) {
+    head.facilities_ids = headPrevGov524.ids.slice();
     headCardOrigin = 'prev';
   } else {
     head.facilities_ids = [];
   }
-  if (preserveOrder && (h.is_dss_training_or_financial_benefit === 0 || h.is_dss_training_or_financial_benefit === 1 || h.is_dss_training_or_financial_benefit === '0' || h.is_dss_training_or_financial_benefit === '1')) {
-    head.is_dss_training_or_financial_benefit = Number(h.is_dss_training_or_financial_benefit);
-  } else if (headPrev && (headPrev.is_dss_training_or_financial_benefit === 0 || headPrev.is_dss_training_or_financial_benefit === 1)) {
-    head.is_dss_training_or_financial_benefit = Number(headPrev.is_dss_training_or_financial_benefit);
-  } else {
-    head.is_dss_training_or_financial_benefit = 0;
+  {
+    const dss524 = preserveOrder
+      ? fcGovBool524(h.is_dss_training_or_financial_benefit
+        ?? h.is_dss_training) : null;
+    const prevDss524 = headPrev
+      ? fcGovBool524(headPrev.is_dss_training_or_financial_benefit
+        ?? headPrev.is_dss_training) : null;
+    head.is_dss_training_or_financial_benefit = dss524 !== null
+      ? dss524 : (prevDss524 !== null ? prevDss524 : 0);
+    if (dss524 !== null && h.gov_card_source524) {
+      head.dss_website_exact524 = true;
+    }
   }
   head.dss_benefit_details = (() => { const cur = (preserveOrder && h && typeof h.dss_benefit_details === 'string') ? h.dss_benefit_details.trim() : ''; const prev = (headPrev && typeof headPrev.dss_benefit_details === 'string') ? headPrev.dss_benefit_details.trim() : ''; return (cur || prev).slice(0,255); })(); // string-only, blank key preserves pass-through
   normalizeBenefitProvenance(head, preserveOrder ? h : null, headPrev, headCardOrigin, {
@@ -32099,29 +32365,47 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
     // tab, and a Yes must never bleed across families. A Pull / import
     // / session payload (preserveOrder) carries the form's own values.
     const prevM = prevMemberBenefitById(prev, entry.nid_or_brn, entry);
-    if (preserveOrder && (m?.is_ssnp_covered === 0 || m?.is_ssnp_covered === 1 || m?.is_ssnp_covered === '0' || m?.is_ssnp_covered === '1')) {
-      entry.is_ssnp_covered = Number(m.is_ssnp_covered);
-    } else if (prevM && (prevM.is_ssnp_covered === 0 || prevM.is_ssnp_covered === 1)) {
-      entry.is_ssnp_covered = Number(prevM.is_ssnp_covered);
-    } else {
-      entry.is_ssnp_covered = 0;
+    {
+      const ssnp524 = preserveOrder
+        ? fcGovBool524(m?.is_ssnp_covered) : null;
+      const prevSsnp524 = prevM
+        ? fcGovBool524(prevM.is_ssnp_covered) : null;
+      entry.is_ssnp_covered = ssnp524 !== null ? ssnp524
+        : (prevSsnp524 !== null ? prevSsnp524 : 0);
+      if (ssnp524 !== null && m?.gov_card_source524) {
+        entry.ssnp_website_exact524 = true;
+      }
     }
     let memberCardOrigin = null;
-    if (preserveOrder && (m?.facilities_ids !== undefined || m?.facilities !== undefined)) {
-      entry.facilities_ids = legacyIds(m.facilities_ids !== undefined ? m.facilities_ids : m.facilities, typeof GOV_CARD_OPTIONS !== 'undefined' ? GOV_CARD_OPTIONS : null);
+    const memberGov524 = preserveOrder && m
+      ? (typeof fcGovCardSelected524 === 'function'
+        ? fcGovCardSelected524(m)
+        : { ids: normalizeFacilityIds(m), present: false }) : null;
+    const prevMemberGov524 = prevM
+      ? (typeof fcGovCardSelected524 === 'function'
+        ? fcGovCardSelected524(prevM)
+        : { ids: normalizeFacilityIds(prevM), present: false }) : null;
+    if (preserveOrder && memberGov524 && memberGov524.present) {
+      entry.facilities_ids = memberGov524.ids.slice();
       memberCardOrigin = 'src';
-    } else if (prevM && (prevM.facilities_ids !== undefined || prevM.facilities !== undefined)) {
-      entry.facilities_ids = legacyIds(prevM.facilities_ids !== undefined ? prevM.facilities_ids : prevM.facilities, typeof GOV_CARD_OPTIONS !== 'undefined' ? GOV_CARD_OPTIONS : null);
+    } else if (prevM && prevMemberGov524.present) {
+      entry.facilities_ids = prevMemberGov524.ids.slice();
       memberCardOrigin = 'prev';
     } else {
       entry.facilities_ids = [];
     }
-    if (preserveOrder && (m?.is_dss_training_or_financial_benefit === 0 || m?.is_dss_training_or_financial_benefit === 1 || m?.is_dss_training_or_financial_benefit === '0' || m?.is_dss_training_or_financial_benefit === '1')) {
-      entry.is_dss_training_or_financial_benefit = Number(m.is_dss_training_or_financial_benefit);
-    } else if (prevM && (prevM.is_dss_training_or_financial_benefit === 0 || prevM.is_dss_training_or_financial_benefit === 1)) {
-      entry.is_dss_training_or_financial_benefit = Number(prevM.is_dss_training_or_financial_benefit);
-    } else {
-      entry.is_dss_training_or_financial_benefit = 0;
+    {
+      const dss524 = preserveOrder
+        ? fcGovBool524(m?.is_dss_training_or_financial_benefit
+          ?? m?.is_dss_training) : null;
+      const prevDss524 = prevM
+        ? fcGovBool524(prevM.is_dss_training_or_financial_benefit
+          ?? prevM.is_dss_training) : null;
+      entry.is_dss_training_or_financial_benefit = dss524 !== null
+        ? dss524 : (prevDss524 !== null ? prevDss524 : 0);
+      if (dss524 !== null && m?.gov_card_source524) {
+        entry.dss_website_exact524 = true;
+      }
     }
     entry.dss_benefit_details = (() => { const cur = (preserveOrder && m && typeof m.dss_benefit_details === 'string') ? m.dss_benefit_details.trim() : ''; const prev = (prevM && typeof prevM.dss_benefit_details === 'string') ? prevM.dss_benefit_details.trim() : ''; return (cur || prev).slice(0,255); })();
     normalizeBenefitProvenance(entry, preserveOrder ? m : null, prevM, memberCardOrigin, {
@@ -32769,13 +33053,12 @@ function copyValueForField(f, targetObj) {
   }
   // Benefit fields (v4.9.36): cards copy as "162, 163"; Yes/No as words.
   if (f.key === 'facilities_ids') {
-    const ids = Array.isArray(targetObj.facilities_ids) ? targetObj.facilities_ids : [];
-    return ids.join(', ');
+    return normalizeFacilityIds(targetObj).join(', ');
   }
   if (f.key === 'is_ssnp_covered' || f.key === 'is_dss_training_or_financial_benefit' || f.key === 'is_abroad') {
-    const v = targetObj[f.key];
-    if (v === 1 || v === '1') return 'Yes';
-    if (v === 0 || v === '0') return 'No';
+    const v = fcGovBool524(targetObj[f.key]);
+    if (v === 1) return 'Yes';
+    if (v === 0) return 'No';
     return '';
   }
   if ((f.key === 'profession' || f.key === 'livelihood_profession_id') && targetObj.profession_alias
@@ -35101,7 +35384,9 @@ function renderExtractedCards(data) {
         r.style.display = 'none';
       }
       // Benefit (v4.9.36): the card row only shows when SSNP is Yes.
-      if (f.key === 'facilities_ids' && targetObj.is_ssnp_covered !== 1 && targetObj.is_ssnp_covered !== '1') {
+      if (f.key === 'facilities_ids'
+          && fcGovBool524(targetObj.is_ssnp_covered) !== 1
+          && !normalizeFacilityIds(targetObj).length) {
         r.style.display = 'none';
       }
       // Disability (v4.9.49, v4.9.97): the type row shows when
@@ -36769,6 +37054,14 @@ function normalizeFingerprintValue(value, key) {
       if (key2.startsWith('_') || key2 === 'originalDataUrl'
           || key2 === 'facilities_card_sources'
           || key2 === 'facilities_card_proof'
+          || key2 === 'gov_card_source524'
+          || key2 === 'gov_card_conflict524'
+          || key2 === 'gov_card_website_exact_empty524'
+          || key2 === 'gov_card_invalid_ids524'
+          || key2 === 'facilities_card_hand_exact524'
+          || key2 === 'facilities_card_hand_deselected_ids'
+          || key2 === 'ssnp_website_exact524'
+          || key2 === 'dss_website_exact524'
           || key2 === 'benefit_ssnp_auto' || key2 === 'benefit_dss_auto') continue;
       const v = normalizeFingerprintValue(src[key2], key2);
       if (v !== undefined) out[key2] = v;
@@ -42685,7 +42978,12 @@ function fcBenefitPatch513() {
     'benefit_auto_card_id', 'is_ssnp_covered', 'ssnp_explicit',
     'is_dss_training_or_financial_benefit', 'dss_explicit',
     'dss_benefit_details', 'facilities_ids',
-    'facilities_card_sources', 'facilities_card_proof'];
+    'facilities_card_sources', 'facilities_card_proof',
+    'gov_card_source524', 'gov_card_conflict524',
+    'gov_card_website_exact_empty524', 'gov_card_invalid_ids524',
+    'facilities_card_hand_exact524',
+    'facilities_card_hand_deselected_ids',
+    'ssnp_website_exact524', 'dss_website_exact524'];
   const pick = (person) => {
     const out = {};
     for (const k of fields) {
@@ -43457,11 +43755,24 @@ function exportExtractedJson() {
         || (at409 && !isFreshAt(at409, 1800000)));
     if (malformed409) {
       if (src409 === 'beneficiary' && code409 !== 1) {
+        const websiteIds524 = normalizeFacilityIds(h409)
+          .filter((id) => strongBenefitCardProof(h409)[String(id)]
+            === 'website-pull-v524');
         h409.is_ssnp_covered = 0; h409.ssnp_explicit = false;
         h409.is_dss_training_or_financial_benefit = 0;
-        h409.dss_explicit = false; h409.facilities_ids = [];
-        h409.facilities_card_sources = {};
-        delete h409.facilities_card_proof;
+        h409.dss_explicit = false;
+        h409.facilities_ids = websiteIds524.slice();
+        h409.facilities_card_sources = Object.fromEntries(
+          websiteIds524.map((id) => [String(id), 'pulled']));
+        if (websiteIds524.length) {
+          h409.facilities_card_proof = Object.fromEntries(
+            websiteIds524.map((id) => [String(id),
+              'website-pull-v524']));
+          h409.gov_card_conflict524 = 'non_receiving_selected';
+        } else {
+          delete h409.facilities_card_proof;
+          delete h409.gov_card_conflict524;
+        }
       }
       h409.benefit_unverified = true;
       for (const k of ['benefit_status_source','benefit_status_program',

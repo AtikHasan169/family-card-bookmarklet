@@ -1,4 +1,4 @@
-/* Family Card Pro — shared core (v4.9.522, core-v10)
+/* Family Card Pro — shared core (v4.9.524, core-v11)
  * Loaded once (versioned URL, browser cache) before sidepanel.js
  * in the panel iframe and before inject.js in the bhata page.
  * Single copy of the functions/tables/constants that used to be
@@ -7,7 +7,7 @@
  * are exact copies of data/fc-tables-v1.json so the panel still
  * opens if the first data download has not happened yet. */
 'use strict';
-const FC_CORE_VERSION = 'core-v10';
+const FC_CORE_VERSION = 'core-v11';
 try { window.FC_CORE_VERSION = FC_CORE_VERSION; } catch (_) {}
 // (v4.9.469) Separate 10-digit Family/Application ID only;
 // never the 8-digit Draft ID copied as Family ID.
@@ -1377,6 +1377,172 @@ const GOV_CARD_OPTIONS = [
     "label": "মৎস্যজীবী কার্ড / Fishermen Card"
   }
 ];
+// (v4.9.524) Govt Card selected-state readers, shared by panel
+// and injector. Selected IDs only: option availability, SSNP/DSS
+// Yes, programme text and previous-family state never add a card.
+// Empty/null facilities_ids never shadows a populated alias.
+const FC_GOV_CARD_IDS524 = [162,163,164,165,166,167,168,169,170,171,172];
+function fcGovCardDigits524(value) {
+  return String(value ?? '')
+    .replace(/[০-৯]/g, (d) => '০১২৩৪৫৬৭৮৯'.indexOf(d));
+}
+function fcGovCardBool524(value) {
+  if (value === true) return 1;
+  if (value === false) return 0;
+  if (value === undefined || value === null) return null;
+  const t = fcGovCardDigits524(value).trim().toLowerCase();
+  if (t === '1' || t === 'true') return 1;
+  if (t === '0' || t === 'false') return 0;
+  return null;
+}
+function fcGovCardSelected524(person) {
+  const ids = [], invalid = [];
+  let present = false, noCard = false;
+  const labelId = (raw) => {
+    const key = String(raw || '').normalize('NFC').trim()
+      .toLowerCase().replace(/\s+/g, ' ');
+    if (!key) return 0;
+    for (const opt of GOV_CARD_OPTIONS) {
+      const labels = [opt.label,
+        ...String(opt.label).split('/').map((x) => x.trim())];
+      if (labels.some((label) => String(label).normalize('NFC')
+          .trim().toLowerCase().replace(/\s+/g, ' ') === key)) {
+        return Number(opt.id);
+      }
+    }
+    return 0;
+  };
+  const push = (value) => {
+    if (value === undefined || value === null || value === '') return;
+    if (Array.isArray(value)) { value.forEach(push); return; }
+    if (typeof value === 'object') {
+      const inner = value.id ?? value.value ?? value.facility_id
+        ?? value.card_id ?? value.lookup_id ?? value.gov_facility_id
+        ?? value.name_en ?? value.name_bn ?? value.name ?? value.label;
+      if (inner !== undefined && inner !== null && inner !== '') {
+        push(inner); return;
+      }
+      for (const k of Object.keys(value)) {
+        if (/^[0-9০-৯]+$/.test(k) && value[k]) {
+          push(fcGovCardDigits524(k));
+        }
+      }
+      return;
+    }
+    if (typeof value === 'string') {
+      const t = fcGovCardDigits524(value).trim();
+      if (!t) return;
+      if (t.startsWith('[') || t.startsWith('{')) {
+        try {
+          const parsed = JSON.parse(t);
+          if (Array.isArray(parsed)
+              || (parsed && typeof parsed === 'object')) {
+            push(parsed); return;
+          }
+        } catch (_) {}
+      }
+      if (/^\d+(?:\s*,\s*\d+)+$/.test(t)) {
+        t.split(',').forEach(push); return;
+      }
+      if (!/^\d+$/.test(t)) {
+        const byLabel = labelId(value);
+        if (byLabel && !ids.includes(byLabel)) ids.push(byLabel);
+        return;
+      }
+      value = t;
+    }
+    const n = Number(fcGovCardDigits524(value));
+    if (!Number.isFinite(n) || n <= 0) return;
+    if (n === 185) { noCard = true; return; }
+    if (FC_GOV_CARD_IDS524.includes(n)) {
+      if (!ids.includes(n)) ids.push(n);
+    } else if (!invalid.includes(n)) invalid.push(n);
+  };
+  const carriers = ['facilities_ids','facilities','facility_ids',
+    'gov_facility_ids','government_card_ids','benefit_card_ids'];
+  const readCarrier = (src, key) => {
+    if (!src || typeof src !== 'object'
+        || !Object.prototype.hasOwnProperty.call(src, key)
+        || src[key] === undefined) return;
+    // benefit_card_ids is selected-only when it is a list carrier;
+    // a scalar is the single derived-card alias, never selection.
+    if (key === 'benefit_card_ids'
+        && !(Array.isArray(src[key])
+          || (src[key] && typeof src[key] === 'object')
+          || (typeof src[key] === 'string'
+            && /^\s*[\[{]/.test(src[key]))
+          || (typeof src[key] === 'string'
+            && /,/.test(src[key])))) return;
+    present = true;
+    push(src[key]);
+  };
+  if (person && typeof person === 'object' && !Array.isArray(person)
+      && carriers.some((k) =>
+        Object.prototype.hasOwnProperty.call(person, k))) {
+    carriers.forEach((k) => readCarrier(person, k));
+  } else if (person !== undefined) {
+    present = true;
+    push(person);
+  }
+  return { ids, invalid, noCard, present,
+    explicitEmpty: present && !ids.length };
+}
+function fcGovCardProof524(person) {
+  const raw = (person && person.facilities_card_proof
+    && typeof person.facilities_card_proof === 'object'
+    && !Array.isArray(person.facilities_card_proof))
+    ? person.facilities_card_proof : {};
+  const proof = {};
+  for (const k of Object.keys(raw)) {
+    const id = Number(fcGovCardDigits524(k));
+    if (FC_GOV_CARD_IDS524.includes(id)
+        && ['hand-v239','pulled-v239','website-pull-v524']
+          .includes(raw[k])) proof[String(id)] = raw[k];
+  }
+  return proof;
+}
+function fcGovCardReconcile524(showRow, liveRow, liveMatched) {
+  const show = fcGovCardSelected524(showRow || {});
+  const live = liveMatched
+    ? fcGovCardSelected524(liveRow || {})
+    : { ids: [], invalid: [], present: false };
+  const same = show.ids.length === live.ids.length
+    && show.ids.every((id) => live.ids.includes(id));
+  const conflict = !!(show.ids.length && live.ids.length && !same);
+  const useLive = !conflict && !show.ids.length && live.ids.length > 0;
+  const ids = useLive ? live.ids.slice() : show.ids.slice();
+  const boolOf = (row, key, alt) => {
+    const a = fcGovCardBool524(row && row[key]);
+    return a !== null ? a : fcGovCardBool524(row && row[alt]);
+  };
+  const showSsnp = boolOf(showRow, 'is_ssnp_covered', 'ssnp_covered');
+  const liveSsnp = liveMatched
+    ? boolOf(liveRow, 'is_ssnp_covered', 'ssnp_covered') : null;
+  const showDss = boolOf(showRow,
+    'is_dss_training_or_financial_benefit', 'is_dss_training');
+  const liveDss = liveMatched ? boolOf(liveRow,
+    'is_dss_training_or_financial_benefit', 'is_dss_training') : null;
+  return {
+    ids, conflict,
+    source: useLive ? 'halnagad-live-row' : 'halnagad-show',
+    invalid: [...new Set([...(show.invalid || []),
+      ...(live.invalid || [])])],
+    is_ssnp_covered: ids.length ? 1
+      : (liveSsnp !== null ? liveSsnp : showSsnp),
+    is_dss_training_or_financial_benefit:
+      liveDss !== null ? liveDss : showDss,
+  };
+}
+function fcGovCardExactDiff524(want, got) {
+  const w = fcGovCardSelected524(
+    Array.isArray(want) ? { facilities_ids: want } : want).ids;
+  const g = fcGovCardSelected524(got).ids;
+  return {
+    want: w, got: g,
+    missing: w.filter((id) => !g.includes(id)),
+    extra: g.filter((id) => !w.includes(id)),
+  };
+}
 const DISABILITY_TYPE_OPTIONS = [
   {
     "id": 247,

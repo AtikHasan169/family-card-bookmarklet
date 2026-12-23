@@ -3144,16 +3144,16 @@
   <script>
     (function () {
       var raw = new URLSearchParams(window.location.search).get('v') || '';
-      var v = /^[A-Za-z0-9._-]{1,32}$/.test(raw) ? raw : '4.9.523';
+      var v = /^[A-Za-z0-9._-]{1,32}$/.test(raw) ? raw : '4.9.524';
       var loadPanel461 = function () {
         var sc = document.createElement('script');
         sc.src = 'sidepanel.js?v=' + encodeURIComponent(v);
         document.body.appendChild(sc);
       };
-      if (window.FC_CORE_VERSION === 'core-v10') { loadPanel461(); return; }
+      if (window.FC_CORE_VERSION === 'core-v11') { loadPanel461(); return; }
       var core = document.createElement('script');
-      core.src = 'fc-core.js?v=core-v10';
-      core.setAttribute('data-fc-core', 'core-v10');
+      core.src = 'fc-core.js?v=core-v11';
+      core.setAttribute('data-fc-core', 'core-v11');
       core.onload = loadPanel461;
       core.onerror = function () {
         var d = document.createElement('div');
