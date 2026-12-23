@@ -788,12 +788,33 @@ function fcPruneDocumentPhotos(reason, record, opts) {
     return removed;
   } catch (_) { return 0; }
 }
+// (v4.9.513) Captcha-first gate + first-save ID state. The gate
+// is bound to one Auto-Fill press/head/generation; background
+// device/offline/checker/benefit results release or fail it
+// before full fill/save/submit. First-save state is the bound
+// Draft/Application ID shown in the pill/status until the
+// family/head changes or Reset/New Form clears it.
+let fcGate513 = null;
+let fcFirstSave513 = null;
+let fcGateSeq513 = 0;
 function fcClearFamilyCarriers(reason) {
   try { if (typeof cropQueue !== 'undefined') { cropQueue = []; cropQueueTotal = 0; } } catch (_) {}
   try { activeCropItem = null; retakeItem = null; } catch (_) {}
   try { if (typeof state !== 'undefined' && state) state.halnagad = null; } catch (_) {}
   try { if (typeof halnagadAutoStartToken !== 'undefined') halnagadAutoStartToken = null; } catch (_) {}
   try { if (typeof pendingAutofillBinding !== 'undefined') pendingAutofillBinding = null; } catch (_) {}
+  // Reset/New Form/make-head/head-change remove the previous
+  // family's Application/Draft ID carriers too. Pull/import/
+  // extract preserve the incoming record's own bound IDs; the
+  // pill owner check still hides a different head's ID.
+  try {
+    if (typeof fcClearGate513 === 'function') {
+      fcClearGate513(reason, {
+        preserveRecordIds: ['pull', 'import', 'extract']
+          .includes(String(reason || '')),
+      });
+    }
+  } catch (_) {}
 }
 
 const STORAGE_KEY = 'fc_pro_api_key';
@@ -803,7 +824,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.511-live';
+const CURRENT_VERSION_TAG = 'v4.9.514-live';
 // (v4.9.243) Cross-Chrome-tab panel data (bookmarklet session
 // publish/seed); injector requirement unchanged from v4.9.242.
 // (v4.9.248) The panel requires injector v125. The bookmarklet
@@ -812,7 +833,7 @@ const CURRENT_VERSION_TAG = 'v4.9.511-live';
 // after an update — even when a bfcache/SPA restore resurrects
 // the old closure. The banner shows only while the replacement
 // is still loading.
-const EXPECTED_INJECTOR_VERSION = 'v366';
+const EXPECTED_INJECTOR_VERSION = 'v369';
 
 
 let injectorVersionKnown = '';
@@ -4546,6 +4567,8 @@ function fcAutofillFinalDecision474(detail, captured, ctx) {
   }
   const missing = []
     .concat(Array.isArray(d.consentMissing) ? d.consentMissing : [])
+    .concat(Array.isArray(d.consentSubmitBlock514)
+      ? d.consentSubmitBlock514 : [])
     .concat(Array.isArray(d.gathered458) ? d.gathered458 : []);
   if (ctx && ctx.photoBad) {
     const failed = d.photos && Array.isArray(d.photos.failed)
@@ -14390,6 +14413,9 @@ function handleIncomingMessages(e) {
             && typeof renderExtractedCards === 'function') {
           renderExtractedCards(state.lastExtracted);
         }
+        if (typeof fcUpdateApplicationIdPill490 === 'function') {
+          fcUpdateApplicationIdPill490();
+        }
         if (typeof reconcileRequestResultWithPanel === 'function') {
           reconcileRequestResultWithPanel('session-restore', { final: true });
         }
@@ -14515,6 +14541,9 @@ function handleIncomingMessages(e) {
           if (typeof renderHalnagadNote === 'function') renderHalnagadNote();
         }
         renderExtractedCards(state.lastExtracted);
+        if (typeof fcUpdateApplicationIdPill490 === 'function') {
+          fcUpdateApplicationIdPill490();
+        }
         $('autofillBtn').disabled = false; { const rb=$('requestBtn'); if(rb) rb.disabled=false; }
         setStatus('Restored previous session data automatically!' + fcDocNote484(), fcDocNote484() ? 'err' : 'ok');
         // (v4.9.129) The editable cards rebuild from lastExtracted
@@ -14690,6 +14719,8 @@ function handleIncomingMessages(e) {
         setStatus('Halnagad: auto-starting sequential fill — Stop is on the form if needed.', 'idle');
         try {
           const dispatched = sendAutofillPayload({ requestMode: !!tok.requestMode, requestTest: !!tok.requestTest, tabVisual: !!tok.tabVisual, autofillMode428: tok.autofillMode428 || '',
+            _benefitSettled: true,
+            _gate513: tok.gate513 || null,
             _progressRun: tok.requestMode ? tok._progressRun : 0, autoStartAck: {
             id: detail.id, ackNonce: detail.ackNonce,
             dialogKey: detail.dialogKey, fingerprint: detail.fingerprint } });
@@ -14768,6 +14799,8 @@ function handleIncomingMessages(e) {
             && isExplicitRequestRun(tokF._progressRun)
             && requestProgressCancelledRun !== tokF._progressRun)) {
         sendAutofillPayload({ requestMode: !!tokF.requestMode, requestTest: !!tokF.requestTest, tabVisual: !!tokF.tabVisual, autofillMode428: tokF.autofillMode428 || '',
+          _benefitSettled: true,
+          _gate513: tokF.gate513 || null,
           _progressRun: tokF.requestMode ? tokF._progressRun : 0 });
       }
     }
@@ -14852,7 +14885,30 @@ function handleIncomingMessages(e) {
     // (v4.9.477) Fill stage progress: status only, never a
     // save/final-action trigger.
     if (detail0.stage477) {
-      if (detail0.message) setStatus(detail0.message, 'loading');
+      if (detail0.gateWaiting513 && fcGate513
+          && fcGate513.state === 'pending') {
+        fcGate513.waiting = true;
+      }
+      if (detail0.message) {
+        setStatus(detail0.message, 'loading',
+          detail0.gateWaiting513 ? { force513: true } : undefined);
+      }
+      return;
+    }
+    if (detail0.firstSaveId513) {
+      const gateMatches513 = !!(fcGate513
+        && detail0.gateId513
+        && fcGate513.id === detail0.gateId513
+        && fcGate513.headKey === currentHeadKey
+        && Number(fcGate513.generation) === Number(familyGeneration));
+      if (bindingMatches || gateMatches513
+          || (detail0.requestMode && activeRequestEvent)) {
+        fcBindApplicationIds513(detail0, {
+          firstSave: true,
+          status: !detail0.requestMode && !activeRequestEvent,
+        });
+        saveSessionState();
+      }
       return;
     }
     // (v4.9.478) Verification accepted + identity exact:
@@ -14912,10 +14968,17 @@ function handleIncomingMessages(e) {
         }
       }
       if (!vd.requestMode || activeRequestEvent) {
-        setStatus(vd.message || (vd.success
+        let verifyMsg513 = vd.message || (vd.success
           ? 'Verification filled — press Verify. Full Auto-Fill will continue automatically.'
-          : 'Verification could not be filled — press Auto-Fill again.'),
-          vd.success ? 'ok' : 'err');
+          : 'Verification could not be filled — press Auto-Fill again.');
+        if (fcGate513 && fcGate513.state === 'pending'
+            && vd.success && !vd.armOnlyFailed
+            && !vd.continuationCancelled) {
+          fcGate513.captchaNeeded = !!vd.captchaNeeded;
+          verifyMsg513 += ' Checking device/family in background…';
+        }
+        setStatus(verifyMsg513,
+          vd.success ? 'ok' : 'err', { force513: true });
       }
       return;
     }
@@ -14943,48 +15006,35 @@ function handleIncomingMessages(e) {
         fcAutofillDispatched494 = true;
       }
     }
+    // (v4.9.513) Bind first-save/final IDs BEFORE pill/status.
+    // The old order refreshed the pill from the previous record,
+    // so the Application ID could stay hidden/stale at finish.
+    const boundIds513 = (bindingMatches || activeRequestEvent)
+      ? fcBindApplicationIds513(e.data.detail, {
+          firstSave: !!(e.data.detail.earlyDraft465
+            && e.data.detail.earlyDraft465.ok),
+        })
+      : null;
     let statusMessage = e.data.detail.message;
     const cashWarning = (e.data.detail.success && typeof cashAutofillWarning === 'function')
       ? cashAutofillWarning(e.data.detail.cashUsage, state.lastExtracted) : '';
     const cashBad = !!cashWarning;
     if (cashWarning) statusMessage += ' ' + cashWarning;
-    setStatus(statusMessage, (e.data.detail.success && !photoBad && !cashBad) ? 'ok' : 'err');
+    if (boundIds513 && boundIds513.status
+        && !String(statusMessage || '').includes(
+          boundIds513.applicationId || boundIds513.draftId)) {
+      statusMessage += ' ' + boundIds513.status;
+    } else if (fcFirstSave513
+        && fcFirstSave513.headKey === currentHeadKey
+        && !String(statusMessage || '').includes(
+          fcFirstSave513.applicationId || fcFirstSave513.draftId)) {
+      statusMessage += ' ' + fcFirstSaveStatus513(fcFirstSave513);
+    }
+    setStatus(statusMessage, (e.data.detail.success && !photoBad && !cashBad) ? 'ok' : 'err', { force513: true });
     // (v490 §1) Helper auto-check at finish of a run (silent).
     if (e.data.detail.success
         && typeof window.__fcScheduleHelperAutoCheck443 === 'function') {
       window.__fcScheduleHelperAutoCheck443('finish');
-    }
-    if (typeof fcUpdateApplicationIdPill490 === 'function') {
-      fcUpdateApplicationIdPill490();
-    }
-    // (v4.9.465) Early first-page draft/Family ID binds to this
-    // panel family record (binding already checked above), so
-    // the MongoDB checker known-ID check and later overwrites
-    // carry the same ID.
-    if (e.data.detail.earlyDraft465
-        && e.data.detail.earlyDraft465.ok
-        && e.data.detail.earlyDraft465.draftId
-        && state.lastExtracted) {
-      state.lastExtracted.draft_id =
-        String(e.data.detail.earlyDraft465.draftId);
-      // (v4.9.469) Bind only separate validated 10-digit
-      // Family/Application ID; clear any old draft-as-family.
-      const earlyFamily469 = fcRealFamilyApplicationId469(
-        e.data.detail.earlyDraft465.familyId
-          || e.data.detail.earlyDraft465.applicationId
-          || e.data.detail.familyId
-          || e.data.detail.applicationId,
-        state.lastExtracted.draft_id);
-      if (earlyFamily469) {
-        state.lastExtracted.family_id = earlyFamily469;
-        state.lastExtracted.application_id = earlyFamily469;
-      } else if (!fcRealFamilyApplicationId469(
-          state.lastExtracted.family_id
-            || state.lastExtracted.application_id,
-          state.lastExtracted.draft_id)) {
-        delete state.lastExtracted.family_id;
-        delete state.lastExtracted.application_id;
-      }
     }
     // (v4.9.136) One autofill work event per fill run that actually
     // ran: only the injector's final 'Auto-filled ...' success —
@@ -15176,6 +15226,9 @@ function handleIncomingMessages(e) {
         stampPhotoEntry(im, pulledOwner);
       }
       renderExtractedCards(state.lastExtracted);
+      if (typeof fcUpdateApplicationIdPill490 === 'function') {
+        fcUpdateApplicationIdPill490();
+      }
       if (typeof reconcileRequestResultWithPanel === 'function') {
         reconcileRequestResultWithPanel('pull', { final: true });
       }
@@ -15254,6 +15307,19 @@ function clearServerScore() { renderServerScore(null); }
 let fcStatusLane490 = { kind: 'idle', at: 0, message: '' };
 function setStatus(message, mode = 'idle', opts) {
   const o = opts || {};
+  const msg513 = String(message || '');
+  if (!o.force513 && typeof fcGate513 !== 'undefined'
+      && fcGate513 && fcGate513.state === 'pending'
+      && mode !== 'err'
+      && /waiting for (device activation|offline reference|family checker)|still waiting for (device activation|offline reference|family checker)|Family checker:|Family checker skipped|Rechecking .*benefit|Checking head benefit|Benefit still unverifiable/.test(msg513)) {
+    return false;
+  }
+  if (!o.force513 && typeof fcFirstSave513 !== 'undefined'
+      && fcFirstSave513
+      && (mode === 'loading' || mode === 'idle')
+      && /^(Auto-Fill:|Filling form|Filling the form|Halnagad: auto-starting|Tab Auto|Tab Fill)/.test(msg513)) {
+    return false;
+  }
   if (o.auto && mode === 'ok' && !o.force) return false;
   if (o.auto && mode !== 'err' && fcStatusLane490.kind === 'err'
       && !o.force) return false;
@@ -15297,6 +15363,7 @@ async function fcCopyText490(text) {
 // Owner-bound to the current head NID+DOB; a different head
 // clears the ID pill until that family's own ID is captured.
 let fcIdPillOwner490 = '';
+let fcIdPillRecord490 = null;
 let fcIdPillTimer490 = 0;
 function fcCurrentApplicationIds490() {
   const out = { applicationId: '', draftId: '', headKey: '' };
@@ -15350,12 +15417,35 @@ function fcUpdateApplicationIdPill490() {
   const ids = fcCurrentApplicationIds490();
   if (ids.headKey !== fcIdPillOwner490) {
     // Different head loaded: previous family's ID never remains.
+    // (v4.9.513) Delete record ID carriers too; otherwise the
+    // same record object would re-show the old ID under the
+    // new head on this refresh. Pull/import clear owner first,
+    // so an incoming record's own ID still shows.
+    if (fcIdPillOwner490 && typeof state !== 'undefined'
+        && state && state.lastExtracted
+        && state.lastExtracted === fcIdPillRecord490) {
+      for (const k of ['draft_id', 'draftId', 'family_id',
+        'familyId', 'application_id', 'applicationId']) {
+        delete state.lastExtracted[k];
+      }
+      ids.applicationId = '';
+      ids.draftId = '';
+      if (typeof fcFirstSave513 !== 'undefined'
+          && fcFirstSave513
+          && fcFirstSave513.headKey !== ids.headKey) {
+        fcFirstSave513 = null;
+      }
+    }
     fcIdPillOwner490 = ids.headKey;
+    fcIdPillRecord490 = (typeof state !== 'undefined' && state)
+      ? state.lastExtracted : null;
     pill.classList.remove('is-copied', 'is-copy-failed');
     pill.textContent = '';
     pill.hidden = true;
     delete pill.dataset.copyValue;
   }
+  fcIdPillRecord490 = (typeof state !== 'undefined' && state)
+    ? state.lastExtracted : null;
   const value = ids.applicationId || ids.draftId;
   if (!value) { pill.hidden = true; delete pill.dataset.copyValue; return; }
   const label = ids.applicationId ? 'আবেদন আইডি' : 'খসড়া আইডি';
@@ -15391,6 +15481,143 @@ function fcUpdateApplicationIdPill490() {
     });
   }
 }
+// (v4.9.513) First-save ID binding/status + gate clearing.
+// Draft ID is 8 digits (খসড়া আইডি); Application ID is only a
+// separate validated 10-digit ID (আবেদন আইডি), never the draft.
+function fcFirstSaveStatus513(ids) {
+  const draftId = String((ids && ids.draftId) || '').trim();
+  const applicationId = String((ids && ids.applicationId) || '').trim();
+  const lookupError = String((ids && ids.familyIdLookupError) || '').trim();
+  if (applicationId) {
+    return 'First save done — আবেদন আইডি: ' + applicationId
+      + ' (tap the ID pill to copy).'
+      + (draftId ? ' Draft ID: ' + draftId + '.' : '');
+  }
+  if (draftId) {
+    return 'First save done — খসড়া আইডি: ' + draftId
+      + '. Application ID not returned yet: '
+      + (lookupError || 'lookup pending') + '.';
+  }
+  return '';
+}
+function fcBindApplicationIds513(detail, opts) {
+  const o = opts || {};
+  const d = detail || {};
+  const early = (d.earlyDraft465 && typeof d.earlyDraft465 === 'object')
+    ? d.earlyDraft465 : {};
+  const rec = (typeof state !== 'undefined' && state)
+    ? state.lastExtracted : null;
+  if (!rec || !rec.head) return null;
+  const headKey = (typeof fcHeadIdentityKey === 'function')
+    ? fcHeadIdentityKey(rec) : '';
+  if (!headKey) return null;
+  const draftRaw = String(early.draftId || d.draftId || d.draft_id
+    || '').trim();
+  const draftId = (/^\d{8}$/.test(draftRaw)
+    && draftRaw !== '00000000') ? draftRaw : '';
+  const appRaw = early.familyId || early.applicationId
+    || d.familyId || d.applicationId || d.family_id
+    || d.application_id || '';
+  let applicationId = (typeof fcRealFamilyApplicationId469 === 'function')
+    ? fcRealFamilyApplicationId469(appRaw, draftId || rec.draft_id)
+    : '';
+  if (applicationId === '0000000000') applicationId = '';
+  const lookupError = String(early.familyIdLookupError
+    || d.familyIdLookupError || '').trim();
+  const prevDraft = String(rec.draft_id || rec.draftId || '').trim();
+  if (draftId) rec.draft_id = draftId;
+  if (applicationId) {
+    rec.family_id = applicationId;
+    rec.application_id = applicationId;
+  } else if (draftId && prevDraft && prevDraft !== draftId) {
+    // A new draft cannot inherit the previous draft's
+    // Application ID when lookup returned none.
+    delete rec.family_id;
+    delete rec.application_id;
+  } else if (!fcRealFamilyApplicationId469(
+      rec.family_id || rec.application_id,
+      draftId || rec.draft_id)) {
+    delete rec.family_id;
+    delete rec.application_id;
+  } else {
+    applicationId = fcRealFamilyApplicationId469(
+      rec.family_id || rec.application_id,
+      draftId || rec.draft_id);
+  }
+  const ids = {
+    draftId: draftId || (/^\d{8}$/.test(prevDraft) ? prevDraft : ''),
+    applicationId,
+    familyIdLookupError: applicationId ? '' : lookupError,
+    headKey,
+    generation: (typeof familyGeneration !== 'undefined')
+      ? familyGeneration : 0,
+    at: Date.now(),
+  };
+  if ((o.firstSave || d.firstSaveId513 || early.ok)
+      && (ids.draftId || ids.applicationId)) {
+    fcFirstSave513 = ids;
+  }
+  if (typeof fcUpdateApplicationIdPill490 === 'function') {
+    fcUpdateApplicationIdPill490();
+  }
+  const status = fcFirstSaveStatus513(ids);
+  if (o.status && status && typeof setStatus === 'function') {
+    setStatus(status, ids.applicationId ? 'ok' : 'idle',
+      { force513: true });
+  }
+  return { ...ids, status };
+}
+function fcClearGate513(reason, opts) {
+  const o = opts || {};
+  const gate = (typeof fcGate513 !== 'undefined') ? fcGate513 : null;
+  if (gate && gate.state !== 'cleared') {
+    gate.state = 'cleared';
+    try {
+      if (typeof postToParent === 'function') {
+        postToParent({ action: 'FC_GATE513_RELEASE',
+          detail: { clear: true, id: gate.id,
+            headKey: gate.headKey,
+            generation: gate.generation,
+            reason: String(reason || 'cleared') } });
+      }
+    } catch (_) {}
+  }
+  fcGate513 = null;
+  if (!o.keepFirstSave) fcFirstSave513 = null;
+  if (!o.preserveRecordIds) {
+    try {
+      const rec = (typeof state !== 'undefined' && state)
+        ? state.lastExtracted : null;
+      if (rec && typeof rec === 'object') {
+        for (const k of ['draft_id', 'draftId', 'family_id',
+          'familyId', 'application_id', 'applicationId']) {
+          delete rec[k];
+        }
+      }
+    } catch (_) {}
+  }
+  try {
+    if (typeof fcIdPillTimer490 !== 'undefined'
+        && fcIdPillTimer490) clearTimeout(fcIdPillTimer490);
+  } catch (_) {}
+  try { fcIdPillOwner490 = ''; fcIdPillRecord490 = null; } catch (_) {}
+  try {
+    const pill = (typeof document !== 'undefined')
+      ? document.getElementById('applicationIdPill') : null;
+    if (pill) {
+      pill.hidden = true;
+      pill.textContent = '';
+      if (pill.classList) {
+        pill.classList.remove('is-copied', 'is-copy-failed');
+      }
+      if (pill.dataset) {
+        delete pill.dataset.copyValue;
+        delete pill.dataset.copyLabel;
+      }
+    }
+  } catch (_) {}
+}
+
 function fcUpdatePmtScorePill490(data, calc, band) {
   if (typeof document === 'undefined') return;
   const pill = document.getElementById('pmtScorePill');
@@ -25590,16 +25817,12 @@ function formCardsGateOpen(data) {
   if (anyPhoto) return true;
   return recordHasFamilyContent(data);
 }
-// Form Photos has a stricter gate than Household: it must appear only
-// with member+household. Initial/blank/restore-with-only-form-photos
-// and NID-photo-before-extraction stay hidden. Manual New Form, a real
-// landed/pulled/imported record, or extraction-ended blank hand-entry
-// (member+household both visible) opens it.
+// (v4.9.512) Form Photos stays visible from panel start, including
+// during NID/BRN upload and extraction. Atik asked for the section to
+// stay; only the existing header toggle minimizes it. People,
+// household and cash gates are unchanged.
 function formPhotosVisible(data) {
-  if (!data || !peopleCardsVisible(data)) return false;
-  if (state.manualNewForm || recordHasFamilyContent(data)) return true;
-  return !!state.extractionAttempted
-    && ((state.head || []).length + (state.other || []).length > 0);
+  return true;
 }
 
 // (v4.9.84) People visibility: after an NID photo lands but before
@@ -25624,10 +25847,10 @@ function renderPulledImages() {
   const card = $('pulledCard');
   const badge = $('pulledCount');
   if (!card) return;
-  // (v4.9.199) Form Photos appears at the same time/condition as
-  // the member and household cards: people visible AND household
-  // gate open. It defaults expanded/open; the user can minimize it
-  // manually with the control (or header tap).
+  // (v4.9.512) Form Photos is always visible, including before and
+  // during extraction. It defaults expanded/open; the user can
+  // minimize it manually with the control (or header tap), and that
+  // minimized state is preserved by pulledCardExpanded.
   state.pulledImages = canonicalPulledImages(state.pulledImages || []);
   const list = state.pulledImages;
   const data = state.lastExtracted;
@@ -35309,6 +35532,9 @@ async function runExtraction() {
 
     deferSyncJsonOutput = true;
     try { renderExtractedCards(normalized); } finally { deferSyncJsonOutput = false; }
+    if (typeof fcUpdateApplicationIdPill490 === 'function') {
+      fcUpdateApplicationIdPill490();
+    }
     // (v4.9.125) Mid-stream verdicts that already landed: repaint
     // them onto the cards that have just rendered (the checks ran
     // headless — no card existed yet). Verdicts still in flight
@@ -40338,6 +40564,31 @@ async function fcRegistrySaveAutofill458(detail, submitted, stage459) {
       : await fcRegistrySave455(saveResult470);
   } catch (_) { return false; }
 }
+function fcCollectPayloadImages513() {
+  reconcilePulledPhotoOwners('send', { adoptPending: true });
+  state.pulledImages = canonicalPulledImages(state.pulledImages || []);
+  const bySlot = new Map();
+  if (state.pulledImages.length) {
+    const sendOwner = currentPhotoOwner();
+    for (const im of state.pulledImages) {
+      const slot = im.slot;
+      const dataUrl = im.dataUrl;
+      if (!isTrustedPhotoDataUrl(dataUrl)) continue;
+      if (!sendOwner || !photoOwnerMatches(im, sendOwner)
+          || !photoSourceProven(im, sendOwner) || !im.hash) continue;
+      const entry = { slot, name: im.name, dataUrl,
+        owner: { ...im.owner }, hash: im.hash };
+      if (im.sourceProof) entry.sourceProof = im.sourceProof;
+      if (im.sourceRecord) entry.sourceRecord = im.sourceRecord;
+      if (im.replace) entry.replace = true;
+      if (im.captured) entry.captured = true;
+      if (im.source) entry.source = im.source;
+      bySlot.set(slot, entry);
+    }
+  }
+  return [...bySlot.values()];
+}
+
 function sendAutofillPayload(opts) {
   if (typeof fcAutofillStop494 !== 'undefined'
       && fcAutofillStop494 && fcAutofillStop494.stopped) {
@@ -40360,12 +40611,30 @@ function sendAutofillPayload(opts) {
     }
   }
   // (v4.9.266) Convert panel blob photos to dataURL bytes first.
+  // (v4.9.513) Captcha-first gate: conversion runs in parallel;
+  // converted owner-proven images patch the payload at gate
+  // release, before full fill/photos. Verification/captcha
+  // dispatch is never delayed by photo bytes.
   if (!(opts && opts._blobConverted) && stateHasBlobPhotos()) {
-    convertBlobPhotosInState().then((r) => {
-      if (r.failed) setStatus('A photo could not be read — re-add it in Form Photos, then Auto-Fill.', 'err');
-      sendAutofillPayload({ ...(opts || {}), _blobConverted: true });
-    }).catch(() => sendAutofillPayload({ ...(opts || {}), _blobConverted: true }));
-    return true;
+    if (opts && opts._gate513) {
+      opts._gate513.blobAtClick = true;
+      if (!opts._gate513.imagesPromise) {
+        opts._gate513.imagesPromise = convertBlobPhotosInState()
+          .then((r) => {
+            opts._gate513.blobFailed = !!(r && r.failed);
+            return r;
+          }).catch(() => {
+            opts._gate513.blobFailed = true;
+            return { failed: true };
+          });
+      }
+    } else {
+      convertBlobPhotosInState().then((r) => {
+        if (r.failed) setStatus('A photo could not be read — re-add it in Form Photos, then Auto-Fill.', 'err');
+        sendAutofillPayload({ ...(opts || {}), _blobConverted: true });
+      }).catch(() => sendAutofillPayload({ ...(opts || {}), _blobConverted: true }));
+      return true;
+    }
   }
   if (injectorVersionBlocked()) {
     setStatus('Injector (' + injectorVersionKnown + ') still updating after 15s automatic wait — tap the bookmarklet again.', 'err');
@@ -40404,7 +40673,8 @@ function sendAutofillPayload(opts) {
   // Known migratable head benefit: do NOT push the normal form,
   // consent or photos before Verify. Arm one-press only; after
   // Verify + auto-Yes the sequential halnagad fill pushes data.
-  if (!opts?._benefitSettled && state.lastExtracted) {
+  if (!opts?._benefitSettled && !(opts && opts._gate513)
+      && state.lastExtracted) {
     const unverifiedPeople = [
       ...(state.lastExtracted.head
         && state.lastExtracted.head.benefit_unverified === true
@@ -40450,6 +40720,7 @@ function sendAutofillPayload(opts) {
     }
   }
   if (opts && opts.armAutoStart && !opts._benefitSettled
+      && !opts._gate513
       && state.lastExtracted.head
       && state.lastExtracted.head.benefit_unverified === true
       && typeof nidCheckEnabled !== 'undefined' && nidCheckEnabled
@@ -40473,6 +40744,7 @@ function sendAutofillPayload(opts) {
     return true;
   }
   if (opts && opts.armAutoStart && !opts._benefitSettled
+      && !opts._gate513
       && typeof benefitCheckInFlight !== 'undefined' && benefitCheckInFlight) {
     const bkey = (typeof benefitCheckKeyForHead === 'function')
       ? benefitCheckKeyForHead(state.lastExtracted) : '';
@@ -40537,12 +40809,23 @@ function sendAutofillPayload(opts) {
         generation: familyGeneration, runId: pendingAutofillBinding.runId,
         at: Date.now(), used: false,
         fingerprint, pendingClaim: false, ackNonce: '', dialogKey: '',
+        gate513: (opts && opts._gate513) || null,
         knownBenefit: true, verdict: known.verdict, program: known.program, autofillMode428: (opts && opts.autofillMode428) || '', requestMode: !!(opts && opts.requestMode), requestTest: !!(opts && opts.requestMode && opts.requestTest), tabVisual: !!(opts && opts.requestMode && opts.tabVisual), _progressRun: (opts && opts.requestMode) ? opts._progressRun : 0 } : null;
       const verification = (typeof verificationIdentityForHead === 'function')
         ? verificationIdentityForHead(state.lastExtracted) : null;
+      if (opts && opts._gate513) {
+        opts._gate513.knownAtClick = true;
+      }
+      const gateCarrier513 = (opts && opts._gate513)
+        ? { id: opts._gate513.id,
+            headKey: pendingAutofillBinding.headKey,
+            generation: familyGeneration,
+            mode: (opts && opts.autofillMode428) || 'full' }
+        : null;
       const posted = !!id && postToParent({ action: 'FC_HALNAGAD_GATE',
         id, headKey: pendingAutofillBinding.headKey,
         _fcBinding: { ...pendingAutofillBinding },
+        _fcGate513: gateCarrier513,
         verdict: known.verdict, program: known.program || '',
         verdictAt: Number(known.at) || 0,
         actionAt: Number(opts.halActionAt438) || Date.now(),
@@ -40552,8 +40835,19 @@ function sendAutofillPayload(opts) {
         // (injector memory only, nothing pushed to the form)
         // so fingerprint/identity arm on the real payload,
         // not a head stub that can never match.
-        payload: JSON.parse(JSON.stringify(state.lastExtracted)),
-        autoStart: { id, fingerprint, headKey: pendingAutofillBinding.headKey, headDob: fcRecordDobKey(state.lastExtracted.head || {}), generation: familyGeneration, autofillMode428: (opts && opts.autofillMode428) || '' } }) === true;
+        payload: (() => {
+          const armPayload513 = JSON.parse(
+            JSON.stringify(state.lastExtracted));
+          armPayload513._fcBinding = { ...pendingAutofillBinding };
+          if (gateCarrier513) {
+            armPayload513._fcGate513 = gateCarrier513;
+          }
+          if ((opts && opts.autofillMode428)) {
+            armPayload513._fcAutofillMode428 = opts.autofillMode428;
+          }
+          return armPayload513;
+        })(),
+        autoStart: { id, fingerprint, headKey: pendingAutofillBinding.headKey, headDob: fcRecordDobKey(state.lastExtracted.head || {}), generation: familyGeneration, autofillMode428: (opts && opts.autofillMode428) || '', gate513: gateCarrier513 } }) === true;
       if (posted) {
         setStatus('Benefit known — filling verification only…', 'idle');
         return true;
@@ -40600,27 +40894,9 @@ function sendAutofillPayload(opts) {
     } catch (_) { delete payload.full_form_dump; }
   }
   if (payload.head) { payload.head = { ...payload.head }; delete payload.head._profession_defaulted; }
-  reconcilePulledPhotoOwners('send', { adoptPending: true });
-  state.pulledImages = canonicalPulledImages(state.pulledImages || []);
-  if (state.pulledImages.length) {
-    const sendOwner = currentPhotoOwner();
-    const bySlot = new Map();
-    for (const im of state.pulledImages) {
-      const slot = im.slot;
-      const dataUrl = im.dataUrl;
-      if (!isTrustedPhotoDataUrl(dataUrl)) continue;
-      if (!sendOwner || !photoOwnerMatches(im, sendOwner)
-          || !photoSourceProven(im, sendOwner) || !im.hash) continue;
-      const entry = { slot, name: im.name, dataUrl,
-        owner: { ...im.owner }, hash: im.hash };
-      if (im.sourceProof) entry.sourceProof = im.sourceProof;
-      if (im.sourceRecord) entry.sourceRecord = im.sourceRecord;
-      if (im.replace) entry.replace = true;
-      if (im.captured) entry.captured = true;
-      if (im.source) entry.source = im.source;
-      bySlot.set(slot, entry);
-    }
-    if (bySlot.size) payload.images = [...bySlot.values()];
+  {
+    const payloadImages513 = fcCollectPayloadImages513();
+    if (payloadImages513.length) payload.images = payloadImages513;
   }
   if (opts && Array.isArray(opts.photoOnlySlots467)
       && opts.photoOnlySlots467.length) {
@@ -40658,10 +40934,16 @@ function sendAutofillPayload(opts) {
     const id = halnagadHeadIdOf(state.lastExtracted);
     const fingerprint = halnagadPayloadFingerprint(state.lastExtracted);
     halnagadAutoStartToken = id ? { id, headDob: fcRecordDobKey(state.lastExtracted.head || {}), at: Date.now(), used: false,
-      fingerprint, pendingClaim: false, ackNonce: '', dialogKey: '', autofillMode428: (opts && opts.autofillMode428) || '', requestMode: !!(opts && opts.requestMode), requestTest: !!(opts && opts.requestMode && opts.requestTest), tabVisual: !!(opts && opts.requestMode && opts.tabVisual), _progressRun: (opts && opts.requestMode) ? opts._progressRun : 0 } : null;
-    if (id) payload._fcHalnagadAutoStart = { id, fingerprint, headDob: fcRecordDobKey(state.lastExtracted.head || {}) };
+      fingerprint, pendingClaim: false, ackNonce: '', dialogKey: '', gate513: (opts && opts._gate513) || null, autofillMode428: (opts && opts.autofillMode428) || '', requestMode: !!(opts && opts.requestMode), requestTest: !!(opts && opts.requestMode && opts.requestTest), tabVisual: !!(opts && opts.requestMode && opts.tabVisual), _progressRun: (opts && opts.requestMode) ? opts._progressRun : 0 } : null;
+    if (id) payload._fcHalnagadAutoStart = { id, fingerprint, headDob: fcRecordDobKey(state.lastExtracted.head || {}), gate513: (opts && opts._gate513) ? { id: opts._gate513.id, headKey: pendingAutofillBinding.headKey, generation: familyGeneration, mode: (opts && opts.autofillMode428) || 'full' } : null };
   }
   if (opts && opts.autoStartAck) payload._fcAutoStartAck = { ...opts.autoStartAck };
+  if (opts && opts._gate513) {
+    payload._fcGate513 = { id: opts._gate513.id,
+      headKey: pendingAutofillBinding.headKey,
+      generation: familyGeneration,
+      mode: (opts && opts.autofillMode428) || 'full' };
+  }
   if (opts && opts.autofillMode428 && !opts.requestMode) payload._fcAutofillMode428 = opts.autofillMode428;
   if (opts && opts.halActionAt438) payload._fcHalActionAt438 = Number(opts.halActionAt438);
   if (opts && opts.requestMode) { payload._fcRequestMode = true; payload._fcRequestRun = opts._progressRun; if (opts.requestTest) payload._fcRequestTest = true; if (opts.tabVisual) payload._fcTabVisual = true; if (opts.resumeMeta) payload._fcResume = opts.resumeMeta; }
@@ -40839,6 +41121,12 @@ function fcStopAutofill494() {
   fcHideAutofillStopBtn504();
   try { fcAutofillFinal474 = null; } catch (_) {}
   try { halnagadAutoStartToken = null; } catch (_) {}
+  try {
+    if (typeof fcClearGate513 === 'function') {
+      fcClearGate513('stopped', {
+        preserveRecordIds: true, keepFirstSave: true });
+    }
+  } catch (_) {}
   postToParent({ action: 'FC_AUTOFILL_STOP', detail: {
     mode: modeLabel,
     requestMode: modeLabel === 'Request',
@@ -40852,7 +41140,240 @@ function fcStopAutofill494() {
   setStatus(modeLabel + ' stopped by user — not submitted. '
     + 'Press ' + modeLabel + ' again to retry.', 'err');
 }
+// (v4.9.513) Background gates after captcha dispatch. The same
+// device/offline/checker/benefit checks as before, started in
+// parallel and enforced by injector gate release/failure
+// before full fill, first save, MongoDB save or submit.
+async function fcBenefitGate513(gate) {
+  const out = { known: null, stillUnverified: 0,
+    verdict: '', program: '', at: 0 };
+  try {
+    if (!state.lastExtracted || !state.lastExtracted.head) return out;
+    const checkerOn = typeof nidCheckEnabled !== 'undefined'
+      && !!nidCheckEnabled
+      && typeof checkSingleBenefit === 'function';
+    const unverifiedPeople = [
+      ...(state.lastExtracted.head.benefit_unverified === true
+        ? [{ record: state.lastExtracted.head, isHead: true }] : []),
+      ...((state.lastExtracted.family_members || [])
+        .filter((m) => m && m.benefit_unverified === true)
+        .map((m) => ({ record: m, isHead: false })))];
+    if (checkerOn && unverifiedPeople.length) {
+      await Promise.all(unverifiedPeople.map((person) =>
+        checkSingleBenefit(person.record, null,
+          { isHead: person.isHead, forceFresh: true })
+          .catch(() => ({ verdict: 'unverifiable' }))));
+    } else if (checkerOn) {
+      const bkey = (typeof benefitCheckKeyForHead === 'function')
+        ? benefitCheckKeyForHead(state.lastExtracted) : '';
+      const entry = (bkey
+        && typeof benefitCheckInFlight !== 'undefined'
+        && benefitCheckInFlight)
+        ? benefitCheckInFlight.get(bkey) : null;
+      const stored = (bkey && typeof benefitVerdicts !== 'undefined'
+        && benefitVerdicts) ? benefitVerdicts.get(bkey) : null;
+      if (entry && entry.promise) {
+        await entry.promise.catch(() => null);
+      } else if (stored && stored.at
+          && Date.now() - stored.at > 1800000) {
+        await checkSingleBenefit(state.lastExtracted.head, null,
+          { isHead: true, forceFresh: true })
+          .catch(() => ({ verdict: 'unverifiable' }));
+      }
+    }
+    if (!state.lastExtracted || !state.lastExtracted.head) return out;
+    out.stillUnverified = [state.lastExtracted.head,
+      ...(state.lastExtracted.family_members || [])]
+      .filter((r) => r && r.benefit_unverified === true).length;
+    out.known = (typeof knownHalnagadBenefitForHead === 'function')
+      ? knownHalnagadBenefitForHead(state.lastExtracted) : null;
+    const storedNow = (typeof storedBenefitVerdictFor === 'function')
+      ? storedBenefitVerdictFor(state.lastExtracted.head) : null;
+    const resolved = (!storedNow
+      && typeof fcResolveBenefitEvidence === 'function')
+      ? fcResolveBenefitEvidence(state.lastExtracted) : null;
+    const verdictSrc = out.known || storedNow || resolved || {};
+    out.verdict = String(verdictSrc.verdict
+      || (out.stillUnverified ? 'unverifiable' : ''));
+    out.program = String(verdictSrc.program || '');
+    out.at = Number(verdictSrc.at) || Date.now();
+    // Benefit settle can change programme/SSNP fields; refresh
+    // the panel halnagad token fingerprint so auto-start ACK
+    // still binds the exact current record.
+    try {
+      if (typeof halnagadAutoStartToken !== 'undefined'
+          && halnagadAutoStartToken
+          && halnagadAutoStartToken.gate513 === gate
+          && typeof halnagadPayloadFingerprint === 'function') {
+        halnagadAutoStartToken.fingerprint =
+          halnagadPayloadFingerprint(state.lastExtracted);
+      }
+    } catch (_) {}
+  } catch (_) {
+    out.stillUnverified = Math.max(out.stillUnverified, 1);
+    if (!out.verdict) out.verdict = 'unverifiable';
+  }
+  return out;
+}
+function fcBenefitPatch513() {
+  const rec = state.lastExtracted || {};
+  const fields = ['benefit_unverified', 'benefit_status_source',
+    'benefit_status_program', 'benefit_status_code',
+    'benefit_status_label', 'benefit_status_at', 'benefit_program',
+    'benefit_card_id', 'benefit_ssnp_auto', 'benefit_dss_auto',
+    'benefit_auto_card_id', 'is_ssnp_covered', 'ssnp_explicit',
+    'is_dss_training_or_financial_benefit', 'dss_explicit',
+    'dss_benefit_details', 'facilities_ids',
+    'facilities_card_sources', 'facilities_card_proof'];
+  const pick = (person) => {
+    const out = {};
+    for (const k of fields) {
+      if (person && Object.prototype.hasOwnProperty.call(person, k)) {
+        try { out[k] = JSON.parse(JSON.stringify(person[k])); }
+        catch (_) { out[k] = person[k]; }
+      }
+    }
+    return out;
+  };
+  return {
+    head: pick(rec.head),
+    members: (rec.family_members || []).map((m) => ({
+      id: String((m && (m.nid_or_brn || m.nid || m.brn_id)) || ''),
+      dob: String((m && m.dob) || ''),
+      fields: pick(m),
+    })),
+    halnagad: rec.halnagad
+      ? JSON.parse(JSON.stringify(rec.halnagad)) : null,
+  };
+}
+function fcFailGate513(gate, message) {
+  if (!gate || fcGate513 !== gate || gate.state !== 'pending') {
+    return false;
+  }
+  gate.state = 'failed';
+  gate.message = String(message || 'Auto-Fill stopped before filling/saving.');
+  postToParent({ action: 'FC_GATE513_RELEASE',
+    detail: { id: gate.id, headKey: gate.headKey,
+      generation: gate.generation, ok: false,
+      message: gate.message } });
+  setStatus(gate.message, 'err', { force513: true });
+  return true;
+}
+async function fcRunGate513(gate, opts) {
+  const o = opts || {};
+  try {
+    if (typeof window !== 'undefined'
+        && typeof window.__fcScheduleHelperAutoCheck443 === 'function') {
+      window.__fcScheduleHelperAutoCheck443('before-autofill');
+    }
+    const devicePromise = (typeof deviceEnsureAllowed === 'function')
+      ? fcAutofillStage477('device activation check', 22000,
+          () => deviceEnsureAllowed())
+      : Promise.resolve(true);
+    const offlinePromise = fcAutofillStage477(
+      'offline reference data', 20000,
+      () => fcLoadOffline459());
+    const checkerPromise = fcAutofillStage477(
+      'family checker (MongoDB)', 0,
+      () => fcRegistryCheck455({ requestMode: false,
+        fetchTimeoutMs477: 10000, fetchAttempts477: 1,
+        resumeDraftId: '' }));
+    const benefitPromise = fcBenefitGate513(gate);
+    const imagesPromise = gate.imagesPromise
+      || Promise.resolve(null);
+    const [device, offline, checker, benefit] = await Promise.all([
+      devicePromise, offlinePromise, checkerPromise,
+      benefitPromise, imagesPromise]);
+    if (fcGate513 !== gate || gate.state !== 'pending') return;
+    if ((fcAutofillStop494 && fcAutofillStop494.stopped)
+        || (device && device.stopped477)
+        || (offline && offline.stopped477)
+        || (checker && checker.stopped477)) return;
+    if (!device || device.timedOut477) {
+      fcFailGate513(gate, device && device.timedOut477
+        ? 'Device activation check timed out after 22s — '
+          + 'stopped before filling/saving. Captcha/Verify may '
+          + 'be done; press Auto-Fill again to retry.'
+        : 'Device activation did not allow Auto-Fill — '
+          + 'stopped before filling/saving. Captcha/Verify may '
+          + 'be done; press Auto-Fill again after activation.');
+      return;
+    }
+    if (!offline || offline.timedOut477) {
+      fcFailGate513(gate, offline && offline.timedOut477
+        ? 'Offline reference data still downloading after 20s — '
+          + 'stopped before filling/saving. It keeps downloading '
+          + 'in the background; press Auto-Fill again in a moment.'
+        : String((typeof fcOfflineState459 !== 'undefined'
+            && fcOfflineState459.error)
+            || 'Offline reference data unavailable')
+          + ' Stopped before filling/saving.');
+      return;
+    }
+    if (!checker) {
+      fcFailGate513(gate,
+        'Family checker stopped Auto-Fill before filling/saving '
+        + '— see the checker message above. Nothing was saved '
+        + 'or submitted; press Auto-Fill again when ready.');
+      return;
+    }
+    if (familyGeneration !== gate.generation
+        || fcHeadIdentityKey(state.lastExtracted) !== gate.headKey) {
+      fcFailGate513(gate,
+        'Family/head changed during background checks — '
+        + 'stopped before filling/saving. Press Auto-Fill again '
+        + 'for the current family.');
+      return;
+    }
+    gate.benefit = benefit;
+    gate.state = 'released';
+    const detail = { id: gate.id, headKey: gate.headKey,
+      generation: gate.generation, ok: true,
+      verdict: benefit.verdict || '',
+      program: benefit.program || '',
+      verdictAt: benefit.at || Date.now(),
+      knownBenefit: benefit.known || null,
+      stillUnverified: benefit.stillUnverified || 0,
+      benefitPatch: fcBenefitPatch513(),
+      images: gate.blobAtClick
+        ? fcCollectPayloadImages513() : null };
+    postToParent({ action: 'FC_GATE513_RELEASE', detail });
+    if (gate.blobFailed) {
+      setStatus('A photo could not be read — re-add it in Form '
+        + 'Photos, then Auto-Fill. Other filling continues.',
+        'err', { force513: true });
+    } else if (benefit.known && !gate.knownAtClick) {
+      setStatus('Benefit known — halnagad will auto-start '
+        + 'after Verify. Normal full fill is paused.',
+        'idle', { force513: true });
+    } else if (benefit.stillUnverified) {
+      setStatus('Benefit still unverifiable for '
+        + benefit.stillUnverified
+        + ' person(s) — website Verify popup decides.',
+        'idle', { force513: true });
+    } else if (gate.waiting) {
+      setStatus('Background checks done — full Auto-Fill '
+        + 'continuing.', 'idle', { force513: true });
+    }
+    if (gate.badIdWarning) {
+      setStatus(gate.badIdWarning, 'err', { force513: true });
+    }
+  } catch (err) {
+    fcFailGate513(gate,
+      'Background checks failed — stopped before filling/saving: '
+      + String((err && err.message) || err)
+      + '. Press Auto-Fill again to retry.');
+  }
+}
+
 async function triggerFormAutofill(requestMode, resumeMeta, autofillMode428) {
+  if (typeof fcGate513 !== 'undefined' && fcGate513
+      && fcGate513.state === 'pending') {
+    setStatus('Auto-Fill already started — captcha/background '
+      + 'checks are running. Press Stop first to cancel.',
+      'err', { force513: true });
+    return;
+  }
   const modeLabel494 = requestMode ? 'Request'
     : autofillMode428 === 'tab' ? 'Tab Fill'
     : autofillMode428 === 'tab-auto' ? 'Tab Auto' : 'Auto-Fill';
@@ -40919,9 +41440,41 @@ async function triggerFormAutofillInner494(requestMode, resumeMeta, autofillMode
       return;
     }
   }
+  if (!requestMode) {
+    const yearErrors513 = (typeof idYearErrorsForRecord === 'function')
+      ? idYearErrorsForRecord(state.lastExtracted) : [];
+    if (yearErrors513.length) {
+      setStatus(yearErrors513.join('; ')
+        + ' — fix ID/DOB first. Not filled, saved or submitted.',
+        'err');
+      return;
+    }
+    const conflict513 = (typeof fcIdentityConflictText === 'function')
+      ? fcIdentityConflictText(state.lastExtracted) : '';
+    if (conflict513) {
+      setStatus(conflict513
+        + ' Fix duplicate ID first. Not filled, saved or submitted.',
+        'err');
+      return;
+    }
+    if (state.lastExtracted.head
+        && String(state.lastExtracted.head.doc_type || '')
+          .toUpperCase() === 'BRN') {
+      setStatus('Head document type is BRN — head identity must '
+        + 'be NID + date of birth. Not filled, saved or submitted.',
+        'err');
+      return;
+    }
+  }
   {
-    const inj504 = await fcAutofillStage477('injector update',
-      20000, () => ensureInjectorVersionOk());
+    // Known-ready injector: no wait before captcha. Old/missing/
+    // updating injector still waits exact; never dispatch a gate
+    // payload into an injector that cannot enforce it.
+    const inj504 = (injectorVersionKnown
+        && !injectorVersionBlocked())
+      ? true
+      : await fcAutofillStage477('injector update',
+          20000, () => ensureInjectorVersionOk());
     if (stopped() || (inj504 && inj504.stopped477)) return;
     if (!inj504 || inj504.timedOut477) {
       if (requestMode && !stopped()) failRequestProgressPopup('preparing',
@@ -40931,8 +41484,24 @@ async function triggerFormAutofillInner494(requestMode, resumeMeta, autofillMode
     }
   }
   if (stopped()) return;
-  // (v4.9.136) Device activation gate (see runExtraction).
-  if (typeof deviceEnsureAllowed === 'function') {
+  let gate513 = null;
+  if (!requestMode) {
+    gate513 = {
+      id: 'gate513-' + Date.now() + '-' + (++fcGateSeq513),
+      headKey: fcHeadIdentityKey(state.lastExtracted),
+      generation: familyGeneration,
+      mode: autofillMode428 || 'full',
+      state: 'pending', at: Date.now(), waiting: false,
+      knownAtClick: false, blobAtClick: false,
+      blobFailed: false, imagesPromise: null,
+      badIdWarning: '', benefit: null, message: '',
+    };
+    fcGate513 = gate513;
+  }
+  // (v4.9.513) Request keeps serial gates; Auto-Fill dispatch
+  // below starts captcha first and fcRunGate513 enforces these
+  // same checks in parallel before full fill/save/submit.
+  if (requestMode && typeof deviceEnsureAllowed === 'function') {
     const device477 = await fcAutofillStage477(
       'device activation check', 22000,
       () => deviceEnsureAllowed());
@@ -40953,7 +41522,7 @@ async function triggerFormAutofillInner494(requestMode, resumeMeta, autofillMode
   // (v4.9.455) MongoDB checker before save/upload: conflict
   // stops exact, same head alerts/loads saved, unavailable
   // warns exact. Resume of the same saved draft continues.
-  {
+  if (requestMode) {
     const offline477 = await fcAutofillStage477(
       'offline reference data', 20000,
       () => fcLoadOffline459());
@@ -40978,7 +41547,7 @@ async function triggerFormAutofillInner494(requestMode, resumeMeta, autofillMode
     }
   }
   if (stopped()) return;
-  {
+  if (requestMode) {
     // Checker is bounded inside (10s single fetch); on timeout
     // its own unavailable path continues the fill with local
     // identity proof, exactly like a checker network failure.
@@ -41020,7 +41589,11 @@ async function triggerFormAutofillInner494(requestMode, resumeMeta, autofillMode
       const chk = checkIdNumber(m.nid_or_brn, m.dob, m.doc_type);
       if (chk.warning) bad.push((m.name_bn || m.name_en || m.relation || 'Member') + ': ' + chk.warning);
     });
-    if (bad.length) setStatus(`সতর্কতা — NID/BRN ঠিক নয়: ${bad.join(', ')}। ঠিক করে নিন, নাহলে ফর্মে ভুল দেখাবে।`, 'err');
+    if (bad.length) {
+      const badMsg513 = `সতর্কতা — NID/BRN ঠিক নয়: ${bad.join(', ')}। ঠিক করে নিন, নাহলে ফর্মে ভুল দেখাবে।`;
+      if (gate513) gate513.badIdWarning = badMsg513;
+      else setStatus(badMsg513, 'err');
+    }
   }
   // (v4.9.438) Panel press binds halnagad popup auto-Yes for
   // Full, Tab Fill, Tab Auto and Request alike, before any
@@ -41036,12 +41609,30 @@ async function triggerFormAutofillInner494(requestMode, resumeMeta, autofillMode
       actionAt: halActionAt438,
       mode: requestMode ? 'request' : (autofillMode428 || 'full') });
   } catch (_) {}
-  sendAutofillPayload({ armAutoStart: true, requestMode: !!requestMode,
+  const dispatched513 = sendAutofillPayload({
+    armAutoStart: true, requestMode: !!requestMode,
     halActionAt438,
     autofillMode428: requestMode ? '' : (autofillMode428 || ''),
     requestTest: !!requestMode && requestTestEnabled,
-    tabVisual: !!requestMode && tabVisualEnabled, _progressRun: progressRun,
-    resumeMeta: requestMode ? (resumeMeta || pendingRequestResumeMeta) : null });
+    tabVisual: !!requestMode && tabVisualEnabled,
+    _progressRun: progressRun,
+    _gate513: gate513,
+    resumeMeta: requestMode
+      ? (resumeMeta || pendingRequestResumeMeta) : null });
+  if (gate513) {
+    if (dispatched513 !== true) {
+      if (fcGate513 === gate513) fcGate513 = null;
+      gate513.state = 'failed';
+      fcAutofillDispatched494 = false;
+    } else {
+      setStatus(gate513.knownAtClick
+        ? 'Benefit known — filling verification only; checking '
+          + 'device/family in background…'
+        : 'Captcha started — checking device/family in '
+          + 'background…', 'idle', { force513: true });
+      void fcRunGate513(gate513, { autofillMode428 });
+    }
+  }
   if (requestMode) pendingRequestResumeMeta = null;
 }
 
@@ -41307,6 +41898,9 @@ function importExtractedJson(e) {
       activeCropItem: (typeof activeCropItem !== 'undefined' ? activeCropItem : null),
       retakeItem: (typeof retakeItem !== 'undefined' ? retakeItem : null) });
     const importSnapshot = {
+      firstSave513: deep407(
+        (typeof fcFirstSave513 !== 'undefined')
+          ? fcFirstSave513 : null),
       lastExtracted: deep407(state.lastExtracted),
       halnagad: deep407(state.halnagad || (state.lastExtracted && state.lastExtracted.halnagad) || null),
       head: shared410.head, other: shared410.other,
@@ -41437,6 +42031,9 @@ function importExtractedJson(e) {
         reconcilePulledPhotoOwners('import');
       }
       renderExtractedCards(normalized);
+      if (typeof fcUpdateApplicationIdPill490 === 'function') {
+        fcUpdateApplicationIdPill490();
+      }
       if (!sameImportHead) {
         renderPreviews('head'); renderPreviews('other');
         renderPulledImages();
@@ -41466,6 +42063,7 @@ function importExtractedJson(e) {
         ? ' Current hand photos kept; imported photos filled missing slots only.' : '';
       setStatus(`Imported ${file.name}${restoredPhotos ? ` — ${restoredPhotos} photo${restoredPhotos > 1 ? 's' : ''} restored` : ''}!${keepNote509}${strippedNote} Click 2. Auto-Fill Form to apply.`, strippedNote ? 'err' : 'ok');
     } catch (err) {
+      fcFirstSave513 = importSnapshot.firstSave513 || null;
       state.lastExtracted = importSnapshot.lastExtracted;
       state.head = importSnapshot.head; state.other = importSnapshot.other;
       state.pulledImages = importSnapshot.pulledImages;
@@ -41473,6 +42071,9 @@ function importExtractedJson(e) {
       state.extractionAttempted = importSnapshot.extractionAttempted;
       state.manualNewForm = importSnapshot.manualNewForm;
       familyGeneration = importSnapshot.generation;
+      if (typeof fcUpdateApplicationIdPill490 === 'function') {
+        fcUpdateApplicationIdPill490();
+      }
       state.halnagad = importSnapshot.halnagad;
       pendingPullGeneration = importSnapshot.pendingPullGeneration;
       pendingRequestAfterPull = importSnapshot.pendingRequestAfterPull;

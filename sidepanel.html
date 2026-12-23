@@ -2969,7 +2969,7 @@
       </details>
     </section>
 
-    <section class="card" id="pulledCard" style="display:none;">
+    <section class="card" id="pulledCard">
       <div class="card-head">
         <div class="card-title-group">
           <span class="step-badge">3</span>
@@ -3093,7 +3093,7 @@
   <script>
     (function () {
       var raw = new URLSearchParams(window.location.search).get('v') || '';
-      var v = /^[A-Za-z0-9._-]{1,32}$/.test(raw) ? raw : '4.9.511';
+      var v = /^[A-Za-z0-9._-]{1,32}$/.test(raw) ? raw : '4.9.514';
       var loadPanel461 = function () {
         var sc = document.createElement('script');
         sc.src = 'sidepanel.js?v=' + encodeURIComponent(v);

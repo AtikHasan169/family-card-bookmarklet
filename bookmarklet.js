@@ -18,7 +18,7 @@
   // every panel/inject release instead of Date.now() on every open,
   // so the browser cache can serve the panel. The panel's Update
   // button fetches fresh and reloads to the new ?v= URL.
-  const FC_PANEL_VERSION = '4.9.511';
+  const FC_PANEL_VERSION = '4.9.514';
   const FC_HELPER_VERSION = 'helper-v78';
   const panelUrl = new URL('sidepanel.html?v=' + FC_PANEL_VERSION
     + '&parent=' + encodeURIComponent(location.origin), baseUrl).href;
@@ -132,7 +132,7 @@
   // on that namespace: legacy listeners never hear the new
   // protocol, and a v123+ injector additionally destroys its
   // predecessor (listeners/watchers/observers) on load.
-  const FC_EXPECTED_INJECTOR_VERSION = 'v366';
+  const FC_EXPECTED_INJECTOR_VERSION = 'v369';
   // (v4.9.249) Same-version injector already loaded: reuse it and
   // its protocol. Minting a fresh protocol + reloading on every
   // rerun destroyed the armed halnagad/normal watchers, so the
@@ -1346,7 +1346,14 @@
           requestRun: Number(data.requestRun || data._progressRun || 0),
           payload: data.payload || null,
           autoStart: data.autoStart || null,
+          _fcGate513: data._fcGate513 || null,
+          _fcBinding: data._fcBinding || null,
           autofillMode428: data.autofillMode428 || '' } }));
+    }
+    if (data.action === 'FC_GATE513_RELEASE') {
+      window.dispatchEvent(new CustomEvent(
+        fcEvent('GATE513_RELEASE'),
+        { detail: data.detail || {} }));
     }
     if (data.action === 'FC_CAPTCHA_ANSWER') {
       window.dispatchEvent(new CustomEvent(fcEvent('CAPTCHA_ANSWER'), { detail: data.detail || {} }));

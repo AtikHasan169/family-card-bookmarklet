@@ -257,7 +257,7 @@
   // direct GET /captcha + one immediate form capture (first valid
   // wins; direct verify even on form page, programme-empty cannot
   // block captcha), captcha Refresh/Ask Again, popup Stop route.
-  const FC_INJECT_ACTUAL_VERSION = 'v366';
+  const FC_INJECT_ACTUAL_VERSION = 'v369';
   // (v130) Transition shim: this file is always fetched fresh
   // (cache-busted), while bookmarklet.js/sidepanel.js can be a
   // cached older pair whose exact-equality gate expects its own
@@ -8068,7 +8068,9 @@
       fingerprint: recomputedFp407,
       dialogKey: '', dialogAt: 0, leaveRouteAt: 0, seenHalnagad: false,
       stable: 0, stableSig: '', ackTries: 0, lastAskAt: 0, ackNonce: '',
-      armOnly: !!(armOpts && armOpts.armOnly) };
+      armOnly: !!(armOpts && armOpts.armOnly),
+      gate513: (flag && flag.gate513)
+        || fcGateCarrier513(payload) || null };
     try { window.__FC_HALNAGAD_AUTOSTART__ = fcHalnagadAutoStart; } catch (_) {}
     return fcHalnagadAutoStart;
   }
@@ -13402,27 +13404,50 @@
       const stored490 = (typeof window !== 'undefined')
         ? window.__FC_LAST_FULL_PROOF490__ : null;
       const headKey490 = String(d490.headKey || '');
-      if (stored490 && stored490.proof
-          && !stored490.proof.allProven
-          && (!headKey490 || !stored490.headId
-            || headKey490.includes(stored490.headId))) {
+      const proofHeadMatches490 = stored490 && stored490.proof
+        && (!headKey490 || !stored490.headId
+          || headKey490.includes(stored490.headId));
+      if (proofHeadMatches490 && stored490.proof.halnagad) {
+        // (v4.9.514) Halnagad field/proof completeness is
+        // advisory for consent and submit. Automatic জমা দিন
+        // still blocks exact on gathered/unproven tabs,
+        // proof blockers, photo and cash proof entries.
+        const blockers514 = [];
+        const addBlock514 = (x) => {
+          if (x && !blockers514.includes(x)) blockers514.push(x);
+        };
+        (stored490.proof.blockers || []).forEach(addBlock514);
+        for (const sec514 of ['photos', 'cash']) {
+          const section514 = stored490.proof[sec514] || {};
+          (section514.missing || []).forEach(addBlock514);
+          if (section514.unverified) {
+            addBlock514(sec514 + ' unverified: '
+              + section514.unverified);
+          }
+        }
+        if (!stored490.proof.tabsSaved
+            && !blockers514.some((x) =>
+              /Incomplete tab:|Earlier tabs not verified saved/.test(x))) {
+          addBlock514('halnagad earlier tabs not proven tab-saved');
+        }
+        if (blockers514.length) {
+          fcWebsiteSubmitToast482('error',
+            'Auto-Fill submit stopped: Incomplete: '
+            + blockers514.join('; ')
+            + ' — জমা দিন not clicked.');
+          return { ok: false,
+            reason: blockers514.some((x) =>
+              /Incomplete tab:|Earlier tabs|not proven tab-saved/.test(x))
+              ? 'halnagad-tabs-not-saved' : 'proof-incomplete',
+            proof: stored490.proof, blockers: blockers514 };
+        }
+      } else if (proofHeadMatches490
+          && !stored490.proof.allProven) {
         fcWebsiteSubmitToast482('error',
           'Auto-Fill submit stopped: Incomplete: '
           + (stored490.proof.missing || []).join('; ')
           + ' — website Submit not clicked.');
         return { ok: false, reason: 'proof-incomplete',
-          proof: stored490.proof };
-      }
-      if (stored490 && stored490.proof
-          && stored490.proof.halnagad
-          && stored490.proof.allProven
-          && !stored490.proof.tabsSaved
-          && (!headKey490 || !stored490.headId
-            || headKey490.includes(stored490.headId))) {
-        fcWebsiteSubmitToast482('error',
-          'Auto-Fill submit stopped: halnagad earlier tabs '
-          + 'not proven tab-saved — জমা দিন not clicked.');
-        return { ok: false, reason: 'halnagad-tabs-not-saved',
           proof: stored490.proof };
       }
     } catch (_) {}
@@ -13573,17 +13598,29 @@
   if (typeof fcOnWindow === 'function') {
     fcOnWindow(fcEvent('AUTOFILL_WEBSITE_SUBMIT'), (event) => {
       if (!fcInjectorAlive()) return;
+      if (fcGate513 && fcGate513.state !== 'released') {
+        try {
+          fcWebsiteSubmitToast482('error',
+            fcGate513.state === 'pending'
+              ? 'Background checks still running — not submitted. '
+                + 'Wait for Auto-Fill to finish, then press Submit.'
+              : (fcGate513.message
+                || 'Background checks stopped Auto-Fill — '
+                  + 'not submitted.'));
+        } catch (_) {}
+        return;
+      }
       void fcAutofillWebsiteSubmit482(
         (event && event.detail) || {});
     });
   }
-  // (v4.9.474) Halnagad consent auto-tick when complete
-  // (Atik direction, reversing manual-only). Same completeness
-  // proof as normal consent: head/member/PMT/programme fields,
-  // exact photo slots from stored/preview proof, cash total.
-  // Complete: expand section, tick actual checkbox, prove
-  // Submit enabled. Incomplete: exact missing, no tick.
-  // Final Submit auto-clicks only via v482 Auto-Fill website submit.
+  // (v4.9.474) Halnagad consent auto-tick (Atik direction,
+  // reversing manual-only). (v4.9.514) Auto-Fill halnagad:
+  // identity-bound tick always stays; field/proof completeness
+  // is advisory status only and never auto-removes the tick.
+  // Gathered/unproven tabs, photo, cash and visible-gate
+  // failure still block automatic জমা দিন exact. Request mode
+  // keeps the previous completeness gate unchanged.
   async function fcHalnagadConsentEvaluate474(payload, vmHead,
       vmMembers, allVms, seqOpts) {
     const headId = fcPayloadHeadId(payload);
@@ -13680,53 +13717,102 @@
     for (const m474 of proof474.missing) {
       if (!missing474.includes(m474)) missing474.push(m474);
     }
+    const requestMode474 = !!(payload && payload._fcRequestMode);
     consentContext = { targetMemberList, counts: counts474,
       defs: defs474, extras: extras474, payload,
       proof490: proof474, at: Date.now(),
       expiresAt: Date.now() + 600000, headId, headDob,
       binding: fcFormBinding(payload, 'halnagad', allVms),
-      skippedTabs: [], kind: 'halnagad' };
+      skippedTabs: [], kind: 'halnagad',
+      requestMode514: requestMode474 };
     fcActiveWatcherBinding = consentContext.binding;
-    if (missing474.length) {
-      applyConsentValue(vmHead, allVms, headTarget, false);
-      consentManualUntick = false;
-      fcExpandConsentSection471(allVms);
-      return { version: FC_INJECT_VERSION, success: false,
-        consent: 'blocked', consentMissing: missing474,
-        proof490: proof474,
-        message: 'Incomplete: Halnagad consent not ticked — '
-          + 'missing: ' + missing474.join('; ')
-          + '. Fix and press Auto-Fill to resume. '
-          + 'Submit is manual.' };
+    // (v4.9.514) Advisory list is the old completeness list.
+    // Submit blockers are only gathered/unproven tabs, photo,
+    // cash and (below) visible-gate failure. Advisory entries
+    // never enter consentMissing/gathered458.
+    const advisory474 = [...missing474];
+    const submitBlock474 = [];
+    const addSubmitBlock474 = (x) => {
+      if (x && !submitBlock474.includes(x)) submitBlock474.push(x);
+    };
+    ((seqOpts && seqOpts.gathered458) || []).forEach((g) => {
+      addSubmitBlock474('Incomplete tab: ' + g);
+    });
+    if (seqOpts && seqOpts.skippedVerified === false) {
+      addSubmitBlock474('Earlier tabs not verified saved'
+        + (Array.isArray(seqOpts.skippedTabs)
+            && seqOpts.skippedTabs.length
+          ? ': ' + seqOpts.skippedTabs.join(', ')
+          : (seqOpts.tabScope428
+            ? ': Tab Fill consent only' : '')));
     }
+    for (const sec474 of ['photos', 'cash']) {
+      const section474 = proof474[sec474] || {};
+      (section474.missing || []).forEach(addSubmitBlock474);
+      if (section474.unverified) {
+        addSubmitBlock474(sec474 + ' unverified: '
+          + section474.unverified);
+      }
+    }
+    missing474.forEach((m474) => {
+      if (/photo|signature|house image|house_image|cash usage|cash total|^cash\b/i
+          .test(m474)) addSubmitBlock474(m474);
+    });
     applyConsentValue(vmHead, allVms, headTarget, true);
     consentManualUntick = false;
     fcExpandConsentSection471(allVms);
     const gate474 = await fcVerifyConsentGate471(
       vmHead, allVms, headTarget);
-    if (!gate474.ok) {
+    proof474.consentGate = gate474;
+    if (requestMode474 && (missing474.length || !gate474.ok)) {
+      // Request Draft/Submit/Tab View unchanged: completeness
+      // proof still gates the tick/finalize path exact.
       applyConsentValue(vmHead, allVms, headTarget, false);
+      consentManualUntick = false;
+      const reqMissing474 = missing474.length ? missing474
+        : ['Consent gate: ' + gate474.reason];
       return { version: FC_INJECT_VERSION, success: false,
-        consent: 'blocked',
-        consentMissing: ['Consent gate: ' + gate474.reason],
+        consent: 'blocked', consentMissing: reqMissing474,
+        consentAdvisory: advisory474,
+        consentSubmitBlock514: submitBlock474,
         consentGate471: gate474, proof490: proof474,
-        message: 'Incomplete: Halnagad consent gate: '
-          + gate474.reason
+        message: 'Incomplete: Halnagad consent not ticked — '
+          + 'missing: ' + reqMissing474.join('; ')
           + '. Fix and press Auto-Fill to resume. '
           + 'Submit is manual.' };
     }
-    proof474.consentGate = gate474;
+    if (!gate474.ok) {
+      addSubmitBlock474('Consent gate: ' + gate474.reason);
+    }
+    consentContext.consentAdvisory = advisory474;
+    consentContext.consentSubmitBlock514 = submitBlock474;
+    const advisoryNote474 = advisory474.length
+      ? ' Advisory missing: ' + advisory474.join('; ') + '.'
+      : '';
+    const blockNote474 = submitBlock474.length
+      ? ' Automatic জমা দিন blocked: '
+        + submitBlock474.join('; ') + '. Submit is manual.'
+      : '';
     return { version: FC_INJECT_VERSION,
-      success: proof474.allProven,
+      success: !submitBlock474.length,
       consent: 'ticked', consentMissing: [],
+      consentAdvisory: advisory474,
+      consentSubmitBlock514: submitBlock474,
       consentGate471: gate474, proof490: proof474,
-      message: 'Halnagad consent auto-ticked (all sections '
-        + 'proven, জমা দিন enabled). '
-        + ((payload && payload._fcRequestMode)
+      message: (!advisory474.length && gate474.ok
+        ? 'Halnagad consent auto-ticked (all sections '
+          + 'proven, জমা দিন enabled). '
+        : 'Halnagad consent ticked.'
+          + advisoryNote474
+          + (!gate474.ok
+            ? ' Consent gate: ' + gate474.reason + '.'
+            : ' জমা দিন enabled.'))
+        + blockNote474
+        + (requestMode474
           ? (payload._fcRequestTest
-            ? 'Request Draft: not submitted.'
-            : 'Request Submit: finalizing now.')
-          : 'Press Submit yourself.') };
+            ? ' Request Draft: not submitted.'
+            : ' Request Submit: finalizing now.')
+          : (submitBlock474.length ? '' : ' Press Submit yourself.')) };
   }
   function fcConsentFreshExtras(nodes, photoResults){
     const freshExtras={optionUnfilled:[],landingPending:[],
@@ -13836,6 +13922,24 @@
         const live=fcLiveIdentityState(nodes.allVms,ctx.headId,ctx.headDob);
         if(!live.matched)return false; // blank/mismatch fail closed
       }
+      if(ctx.kind==='halnagad'&&!ctx.requestMode514){
+        // (v4.9.514) Heal never auto-removes halnagad tick for
+        // missing/proof/skipped/gate reasons. Manual untick
+        // stands; identity/binding/expiry above leave box as-is.
+        if(consentManualUntick)return false;
+        const ht514=getHeadTargetObj(nodes.vmHead);
+        applyConsentValue(nodes.vmHead,nodes.allVms,ht514,true);
+        fcExpandConsentSection471(nodes.allVms);
+        void fcVerifyConsentGate471(nodes.vmHead,nodes.allVms,ht514)
+          .then((gate514)=>{
+            if(!gate514.ok){
+              try{window.dispatchEvent(new CustomEvent(fcEvent('WEBSITE_TOAST'),
+                {detail:{kind:'warning',
+                  text:'Consent gate: '+gate514.reason}}));}catch(_){}
+            }
+          }).catch(()=>{});
+        return true;
+      }
       if(ctx.skippedTabs&&ctx.skippedTabs.length)return false;
       // (v141) No consent tick/removal/toast before Verify.
       // Halnagad identity is already proven by the sequence.
@@ -13898,6 +14002,16 @@
           if(!live.matched)return; // blank live identity fails closed
         }
         const ht=getHeadTargetObj(nodes.vmHead);
+        if(ctx.kind==='halnagad'&&!ctx.requestMode514){
+          // (v4.9.514) Manual halnagad tick/untick stands;
+          // completeness check never force-removes it.
+          const cv514=wrap.__vue__;
+          const want514=cv514&&cv514.internalValue!==undefined
+            ?Number(cv514.internalValue)===1:!!input.checked;
+          applyConsentValue(nodes.vmHead,nodes.allVms,ht,want514);
+          consentManualUntick=!want514;
+          return;
+        }
         if(ctx.skippedTabs&&ctx.skippedTabs.length){
           applyConsentValue(nodes.vmHead,nodes.allVms,ht,false);
           try{window.dispatchEvent(new CustomEvent(fcEvent('WEBSITE_TOAST'),{detail:{kind:'warning',text:'Consent tick removed — earlier tabs skipped: '+ctx.skippedTabs.join(', ')}}));}catch(_){}
@@ -18085,6 +18199,320 @@
       { detail: bound }));
     return bound;
   }
+
+  // (v4.9.513) Captcha-first background gate. Panel dispatches
+  // Verification/captcha immediately with _fcGate513; device,
+  // offline, Family Checker and benefit results release/fail
+  // this gate before continuation/full fill/first save/MongoDB
+  // save/submit. Known benefit updates routing without
+  // restarting captcha; failure cancels continuation exact.
+  let fcGate513 = null;
+  function fcGateCarrier513(src) {
+    if (!src || typeof src !== 'object') return null;
+    const carrier = src._fcGate513
+      || (src._fcHalnagadAutoStart
+        && src._fcHalnagadAutoStart.gate513)
+      || src.gate513 || null;
+    return (carrier && carrier.id) ? carrier : null;
+  }
+  function fcPatchGatePayload513(payload) {
+    const gate = fcGate513;
+    if (!gate || !payload || gate.state !== 'released') return payload;
+    const patch = gate.benefitPatch || {};
+    if (payload.head && patch.head) {
+      for (const [k, v] of Object.entries(patch.head)) {
+        payload.head[k] = v;
+      }
+    }
+    if (Array.isArray(payload.family_members)
+        && Array.isArray(patch.members)) {
+      payload.family_members.forEach((member, idx) => {
+        const row = patch.members[idx];
+        if (!member || !row || !row.fields) return;
+        const memberId = String(member.nid_or_brn || member.nid
+          || member.brn_id || '').replace(/\D+/g, '');
+        const rowId = String(row.id || '').replace(/\D+/g, '');
+        if (rowId && memberId && rowId !== memberId) return;
+        for (const [k, v] of Object.entries(row.fields)) {
+          member[k] = v;
+        }
+      });
+    }
+    if (patch.halnagad) payload.halnagad = patch.halnagad;
+    else if (gate.knownBenefit) {
+      payload.halnagad = {
+        verdict: gate.knownBenefit.verdict,
+        program: gate.knownBenefit.program || '',
+        source: gate.knownBenefit.statusSource || '',
+        statusCode: gate.knownBenefit.statusCode ?? null,
+        migratable: gate.knownBenefit.migratable === true,
+        canOffer: gate.knownBenefit.canOffer === true,
+        at: gate.knownBenefit.at || gate.verdictAt || Date.now(),
+      };
+    }
+    if (Array.isArray(gate.images) && gate.images.length) {
+      payload.images = gate.images;
+    }
+    payload._fcPreVerify = {
+      ...(payload._fcPreVerify || {}),
+      verdict: gate.verdict || '',
+      at: gate.verdictAt || Date.now(),
+    };
+    if (gate.knownBenefit) payload._fcKnownBenefit513 = true;
+    return payload;
+  }
+  function fcRegisterGate513(payload, carrier) {
+    const c = carrier || fcGateCarrier513(payload);
+    if (!c || !c.id) return null;
+    if (!fcGate513 || fcGate513.id !== c.id) {
+      fcGate513 = {
+        id: c.id, headKey: c.headKey || '',
+        generation: Number(c.generation || 0),
+        mode: c.mode || '', state: 'pending', message: '',
+        verdict: '', program: '', verdictAt: 0,
+        knownBenefit: null, benefitPatch: null, images: null,
+        payloads: [], verifiedQueue: [], waiters: 0,
+        waitingNotified: false, at: Date.now(),
+      };
+    }
+    if (payload && typeof payload === 'object'
+        && !fcGate513.payloads.includes(payload)) {
+      fcGate513.payloads.push(payload);
+      fcPatchGatePayload513(payload);
+    }
+    return fcGate513;
+  }
+  function fcGateForPayload513(payload) {
+    const carrier = fcGateCarrier513(payload);
+    if (carrier) return fcRegisterGate513(payload, carrier);
+    return null;
+  }
+  async function fcWaitGate513(payload, label) {
+    const gate = fcGateForPayload513(payload);
+    if (!gate) return true;
+    if (gate.state === 'released') {
+      fcPatchGatePayload513(payload);
+    } else if (gate.state === 'pending') {
+      gate.waiters++;
+      try {
+        if (!gate.waitingNotified) {
+          gate.waitingNotified = true;
+          fcDispatchAutofill(payload, {
+            version: FC_INJECT_VERSION, success: true,
+            stage477: true, gateWaiting513: true,
+            message: 'Verification done — waiting for '
+              + 'device/family checks before filling/saving…',
+          });
+        }
+        try { seqStatusPill('Waiting for device/family checks…'); }
+        catch (_) {}
+        while (fcGate513 === gate && gate.state === 'pending') {
+          if (fcAutofillStopped494()) return false;
+          await new Promise((r) => setTimeout(r, 100));
+        }
+      } finally {
+        gate.waiters = Math.max(0, gate.waiters - 1);
+      }
+      if (fcGate513 !== gate || gate.state !== 'released') {
+        return false;
+      }
+      fcPatchGatePayload513(payload);
+    } else {
+      return false;
+    }
+    // Injector offline reference data is also a full-fill gate;
+    // captcha dispatch started its load in the background.
+    if (typeof fcLoadOffline459 === 'function'
+        && !(await fcLoadOffline459())) {
+      gate.state = 'failed';
+      gate.message = String((typeof fcOfflineState459 !== 'undefined'
+        && fcOfflineState459.error)
+        || 'Offline reference data unavailable')
+        + ' Not filled, saved or submitted.';
+      return false;
+    }
+    return true;
+  }
+  function fcGateFailMessage513(payload) {
+    const gate = fcGateForPayload513(payload);
+    if (fcAutofillStopped494()) {
+      return 'Auto-Fill stopped by user — not submitted. '
+        + 'Press Auto-Fill again to retry.';
+    }
+    return (gate && gate.message)
+      || 'Background checks stopped Auto-Fill before '
+        + 'filling/saving. Press Auto-Fill again to retry.';
+  }
+  function fcEmitFirstSave513(payload, early, mode) {
+    try {
+      if (!payload || !early || !early.ok || !early.draftId) {
+        return false;
+      }
+      const draftId = String(early.draftId || '').trim();
+      const applicationId = String(early.applicationId
+        || early.familyId || '').trim();
+      const marker = draftId + '|' + applicationId;
+      if (payload._fcFirstSaveEmitted513 === marker) return false;
+      payload._fcFirstSaveEmitted513 = marker;
+      const gate = fcGateForPayload513(payload);
+      fcDispatchAutofill(payload, {
+        version: FC_INJECT_VERSION, success: true,
+        firstSaveId513: true,
+        gateId513: gate ? gate.id : '',
+        mode513: mode || fcAutofillMode428(payload),
+        requestMode: !!payload._fcRequestMode,
+        earlyDraft465: { ...early },
+        draftId,
+        familyId: applicationId,
+        applicationId,
+        familyIdSource: early.familyIdSource || '',
+        familyIdLookupError: early.familyIdLookupError || '',
+        message: early.message || '',
+      });
+      return true;
+    } catch (_) { return false; }
+  }
+  function fcMaybeEmitHalnagadFirstSave513(payload, doneTabs,
+      tabFill) {
+    try {
+      if (!payload || tabFill || !(doneTabs && doneTabs.length)) {
+        return false;
+      }
+      const vm = (typeof halnagadVmNow === 'function')
+        ? halnagadVmNow() : null;
+      const ben = (vm && vm.beneficiary) || {};
+      const draftId = String((vm && (vm.draftId
+        || vm.editingDraftId)) || ben.draft_id || '').trim();
+      if (!/^\d{8}$/.test(draftId)) return false;
+      let applicationId = '';
+      if (typeof fcFamilyApplicationIdFrom469 === 'function') {
+        applicationId = fcFamilyApplicationIdFrom469(
+          { beneficiary: ben }, draftId, false)
+          || fcFamilyApplicationIdFrom469(vm || {}, draftId, false)
+          || fcFamilyApplicationIdFrom469(payload, draftId, false);
+      }
+      return fcEmitFirstSave513(payload, {
+        ok: true, draftId,
+        familyId: applicationId, applicationId,
+        familyIdSource: applicationId
+          ? 'halnagad beneficiary application_id' : '',
+        familyIdLookupError: applicationId ? ''
+          : 'Application ID lookup pending until halnagad '
+            + 'sequence finish',
+        message: 'Halnagad Draft ID ' + draftId
+          + ' bound from the first saved tab.',
+      }, 'halnagad');
+    } catch (_) { return false; }
+  }
+  fcOnWindow(fcEvent('GATE513_RELEASE'), (event) => {
+    const d = (event && event.detail) || {};
+    if (!d.id || !fcGate513 || fcGate513.id !== d.id) return;
+    const gate = fcGate513;
+    if (d.clear) {
+      gate.state = 'cleared';
+      gate.verifiedQueue = [];
+      try { fcAutofillStop494 = { stopped: true,
+        at: Date.now(), mode: gate.mode || 'Auto-Fill' }; }
+      catch (_) {}
+      try { halnagadSeqStop = true; seqStopExplicit = true; }
+      catch (_) {}
+      try { fcCancelPreVerify('family changed or reset',
+        { dispatch: false, clearAutoStart: true }); } catch (_) {}
+      try { fcClearAutoStart(); } catch (_) {}
+      try { fcResidentStop434('gate cleared'); } catch (_) {}
+      try { fcAutoTurnstileStop473(); } catch (_) {}
+      fcGate513 = null;
+      return;
+    }
+    if (gate.state !== 'pending') return;
+    if (!d.ok) {
+      gate.state = 'failed';
+      gate.message = String(d.message
+        || 'Background checks stopped Auto-Fill before '
+          + 'filling/saving.');
+      gate.verifiedQueue = [];
+      try { fcResidentStop434('background gate failed'); }
+      catch (_) {}
+      if (!gate.waiters) {
+        let cancelled = false;
+        try {
+          cancelled = fcCancelPreVerify('background gate failed', {
+            dispatch: true, clearAutoStart: true,
+            message: gate.message,
+          });
+        } catch (_) {}
+        if (!cancelled) {
+          try { fcClearAutoStart(); } catch (_) {}
+          try { fcAutoTurnstileStop473(); } catch (_) {}
+          const payload = gate.payloads[0] || null;
+          if (payload) {
+            fcDispatchAutofill(payload, {
+              version: FC_INJECT_VERSION, success: false,
+              verificationOnly: true, requestMode: false,
+              _progressRun: 0, requestRun: 0, preVerify: true,
+              continuationCancelled: true,
+              message: gate.message,
+            });
+          }
+        }
+      }
+      return;
+    }
+    gate.state = 'released';
+    gate.verdict = String(d.verdict || '');
+    gate.program = String(d.program || '');
+    gate.verdictAt = Number(d.verdictAt) || Date.now();
+    gate.knownBenefit = d.knownBenefit || null;
+    gate.benefitPatch = d.benefitPatch || null;
+    gate.images = Array.isArray(d.images) ? d.images : null;
+    gate.payloads.forEach((payload) => {
+      fcPatchGatePayload513(payload);
+    });
+    try {
+      const rec = fcPreVerifyRecord();
+      if (rec && rec.payload
+          && fcGateCarrier513(rec.payload)
+          && fcGateCarrier513(rec.payload).id === gate.id) {
+        rec.verdict = gate.verdict;
+        rec.gateKnown513 = !!gate.knownBenefit;
+        fcSetPreVerifyRecord(rec);
+      }
+    } catch (_) {}
+    if (gate.knownBenefit) {
+      try {
+        const tok = fcAutoStartToken();
+        if (tok) {
+          tok.armOnly = true;
+          const payload = gate.payloads.find((p) => p && p.head)
+            || null;
+          if (payload && typeof fcPayloadFingerprint === 'function') {
+            tok.fingerprint = fcPayloadFingerprint(payload);
+          }
+          try { window.__FC_HALNAGAD_AUTOSTART__ = tok; }
+          catch (_) {}
+        }
+      } catch (_) {}
+      try {
+        const payload = gate.payloads.find((p) => p && p.head)
+          || {};
+        halnagadGate = {
+          id: fcPayloadHeadId(payload),
+          verdict: gate.knownBenefit.verdict,
+          program: gate.knownBenefit.program || '',
+          at: Date.now(), verdictAt: gate.verdictAt,
+          actionAt: Date.now(),
+          headDob: fcPayloadHeadDob(payload),
+        };
+      } catch (_) {}
+    }
+    const queued = gate.verifiedQueue.splice(0);
+    queued.forEach((item) => {
+      try { fcEmitVerifiedSave478(item.payload, item.mode); }
+      catch (_) {}
+    });
+    try { fcTickPreVerifyContinuation(); } catch (_) {}
+  });
+
   // (v4.9.428) Three Auto-Fill ways, thin dispatch only:
   // Full = existing runAutofill / halnagad sequence unchanged;
   // Tab Fill = runAutofill scoped to current tab, manual Next;
@@ -18564,6 +18992,14 @@
     } catch (_) {}
   }
   async function fcRunNormalTabFill428(payload, opts) {
+    if (!(await fcWaitGate513(payload, 'tab fill'))) {
+      const out = { version: FC_INJECT_VERSION, success: false,
+        autofillMode428: 'tab', consent: 'manual',
+        consentMissing: [],
+        message: fcGateFailMessage513(payload) };
+      fcDispatchAutofill(payload, out);
+      return out;
+    }
     const info = fcNormalTabInfo428();
     fcTabProgress436('tab', info.key, 'filling');
     const detail = await runAutofill(payload, {
@@ -18697,6 +19133,19 @@
       fcResidentStop434('route changed');
       return;
     }
+    {
+      const gate513 = fcGateForPayload513(w.payload);
+      if (gate513 && gate513.state === 'pending') return;
+      if (gate513 && gate513.state !== 'released') {
+        fcResidentStop434('background gate failed');
+        fcDispatchAutofill(w.payload, {
+          version: FC_INJECT_VERSION, success: false,
+          autofillMode428: 'tab', consent: 'manual',
+          consentMissing: [],
+          message: fcGateFailMessage513(w.payload) });
+        return;
+      }
+    }
     if (!fcResidentPersonOk434(w)) {
       fcResidentStop434('person changed');
       return;
@@ -18816,6 +19265,14 @@
     return fcResidentMarkDone434(payload, kind, key);
   }
   async function fcRunNormalTabAuto428(payload) {
+    if (!(await fcWaitGate513(payload, 'tab auto'))) {
+      const out = { version: FC_INJECT_VERSION, success: false,
+        autofillMode428: 'tab-auto', consent: 'manual',
+        consentMissing: [],
+        message: fcGateFailMessage513(payload) };
+      fcDispatchAutofill(payload, out);
+      return out;
+    }
     const done = [];
     const gathered458 = [];
     const visited458 = new Set();
@@ -19316,7 +19773,7 @@
     } catch (_) {}
     const captured469 = await fcCaptureFamilyApplicationId469(
       owner465, payload, draftId465, res465);
-    return { ok: true, draftId: draftId465,
+    const early513 = { ok: true, draftId: draftId465,
       familyId: captured469.familyId,
       applicationId: captured469.applicationId,
       familyIdSource: captured469.familyIdSource,
@@ -19328,6 +19785,9 @@
             + ' captured from ' + captured469.familyIdSource + '.'
           : ' ' + captured469.familyIdLookupError
             + '; Draft ID was not used as Family ID.') };
+    fcEmitFirstSave513(payload, early513,
+      payload._fcAutofillMode428 || 'full');
+    return early513;
   }
   function fcReplaceExcessMemberRows(vmMembers, targetMemberList, payload) {
     const rows = vmMembers && Array.isArray(vmMembers.familyMembers)
@@ -23408,6 +23868,14 @@ candidates.sort((a, b) => a.rank - b.rank);
   }
   async function runHalnagadSequential(payload, seqMode428) {
     if (payload && payload._fcBinding) fcActivePayloadBinding = { ...payload._fcBinding };
+    if (!(payload && payload._fcRequestMode)
+        && !(await fcWaitGate513(payload, 'halnagad'))) {
+      const detail = { version: FC_INJECT_VERSION, success: false,
+        consent: 'manual', consentMissing: [],
+        message: fcGateFailMessage513(payload) };
+      fcDispatchAutofill(payload, detail);
+      return detail;
+    }
     {
       const conflicts = fcCanonicalizePayload(payload || {});
       if (conflicts.length) {
@@ -24206,6 +24674,8 @@ candidates.sort((a, b) => a.rank - b.rank);
           fcReqStatus('Request: halnagad ' + info.key + ' saved and read back.');
         }
         fcHalnagadMarkSaved(info.key);
+        fcMaybeEmitHalnagadFirstSave513(payload, doneTabs,
+          tabFill428);
       }
     } finally {
       halnagadSeqActive = false;
@@ -24241,7 +24711,7 @@ candidates.sort((a, b) => a.rank - b.rank);
           + ' — not submitted. Press Request Draft/Submit to retry.'
         : ' Halnagad sequence stopped at ' + (stopTab || 'tab') + ': ' + stopReason
           + (doneTabs.length ? ' (saved: ' + doneTabs.join(', ') + ')' : '')
-          + '. Fix and press Auto-Fill to resume. Submit is manual; consent auto-ticks only when complete.')
+          + '. Fix and press Auto-Fill to resume. Consent tick stays; Submit is manual.')
       : requestTestDone
         ? ' Request Draft complete: halnagad draft saved, read back, consent auto-ticked — not submitted.'
         : requestFinalDone
@@ -24317,6 +24787,8 @@ candidates.sort((a, b) => a.rank - b.rank);
       fcScheduleWebsiteCountRefresh(requestFinalDone
         ? 'halnagad-submit' : 'halnagad-draft');
     }
+    fcMaybeEmitHalnagadFirstSave513(payload, doneTabs,
+      tabFill428);
     // (v4.9.469) Halnagad draft ID is not Family ID. Capture
     // only a separate validated 10-digit ID from finalize/
     // beneficiary/live carriers, else exact draft lookup.
@@ -25107,6 +25579,15 @@ candidates.sort((a, b) => a.rank - b.rank);
   function fcEmitVerifiedSave478(payload, mode478) {
     try {
       if (!payload || payload._fcRequestMode) return false;
+      const gate513 = fcGateForPayload513(payload);
+      if (gate513 && gate513.state === 'pending') {
+        if (!gate513.verifiedQueue.some((item) =>
+            item.payload === payload && item.mode === mode478)) {
+          gate513.verifiedQueue.push({ payload, mode: mode478 });
+        }
+        return false;
+      }
+      if (gate513 && gate513.state !== 'released') return false;
       const headKey478 = (typeof fcHeadIdentityKey === 'function')
         ? fcHeadIdentityKey(payload) : '';
       if (!headKey478) return false;
@@ -25434,8 +25915,9 @@ candidates.sort((a, b) => a.rank - b.rank);
           detail: { version: FC_INJECT_VERSION, success: false,
             verificationOnly: true, requestMode: false, _progressRun: 0, requestRun: 0, preVerify: true,
             continuationCancelled: true,
-            message: 'Verification continuation cancelled (' + (reason || 'cancelled')
-              + ') — press Auto-Fill again when ready.' }
+            message: o.message
+              || ('Verification continuation cancelled (' + (reason || 'cancelled')
+              + ') — press Auto-Fill again when ready.') }
         }));
       } catch (_) {}
     }
@@ -25748,6 +26230,25 @@ candidates.sort((a, b) => a.rank - b.rank);
   }
   async function fcRunPreVerifyContinuation(rec) {
     if (!rec || rec.claimed) return false;
+    const gate513 = fcGateForPayload513(rec.payload);
+    if (gate513 && gate513.state === 'pending') {
+      fcPreVerifyStall424(rec,
+        'Verification done — waiting for device/family checks '
+        + 'before filling/saving…');
+      return false;
+    }
+    if (gate513 && gate513.state !== 'released') {
+      fcCancelPreVerify('background gate failed', {
+        dispatch: true, clearAutoStart: true,
+        message: fcGateFailMessage513(rec.payload) });
+      return false;
+    }
+    if (rec.gateKnown513) {
+      fcPreVerifyStall424(rec,
+        'Benefit known — halnagad will auto-start after Verify. '
+        + 'Normal full fill is paused.');
+      return false;
+    }
     if (autofillInFlight) fcClearStaleAutofill424();
     if (autofillInFlight || halnagadSeqActive) {
       fcPreVerifyStall424(rec, 'Verify done — waiting for the running fill to finish, then full Auto-Fill starts.');
@@ -25947,6 +26448,25 @@ candidates.sort((a, b) => a.rank - b.rank);
       return;
     }
     rec.gateExpectedSince = 0;
+    {
+      const gate513 = fcGateForPayload513(rec.payload);
+      if (gate513 && gate513.state !== 'pending'
+          && gate513.state !== 'released') {
+        fcCancelPreVerify('background gate failed', {
+          dispatch: true, clearAutoStart: true,
+          message: fcGateFailMessage513(rec.payload) });
+        return;
+      }
+      if (rec.gateKnown513
+          || (gate513 && gate513.knownBenefit)) {
+        rec.gateKnown513 = true;
+        fcPreVerifyStall424(rec,
+          'Benefit known — halnagad will auto-start after '
+          + 'Verify. Normal full fill is paused.');
+        fcSetPreVerifyRecord(rec);
+        return;
+      }
+    }
     if (!rec.verifiedSince) {
       rec.verifiedSince = now;
       fcSetPreVerifyRecord(rec);
@@ -26049,6 +26569,14 @@ candidates.sort((a, b) => a.rank - b.rank);
       return;
     }
     if (d.armOnly && d.autoStart) {
+      fcAutofillStop494 = { stopped: false, at: 0, mode: '' };
+      if (d.payload && d._fcGate513) {
+        d.payload._fcGate513 = d._fcGate513;
+      }
+      if (d._fcGate513) {
+        fcRegisterGate513(d.payload || null, d._fcGate513);
+        void fcLoadOffline459().catch(() => false);
+      }
       const armKey = halnagadGate.id + '|' + String(d.autoStart.fingerprint || '');
       if (fcArmOnlyInFlightKey === armKey) return;
       fcArmOnlyInFlightKey = armKey;
@@ -26561,10 +27089,27 @@ candidates.sort((a, b) => a.rank - b.rank);
     if (!payload) return;
     // (v4.9.494) New panel press clears a previous Stop.
     fcAutofillStop494 = { stopped: false, at: 0, mode: '' };
+    const gate513 = fcGateForPayload513(payload);
+    if (!gate513 && fcGate513 && fcGate513.state === 'pending'
+        && !payload._fcRequestMode
+        && (payload._fcPhotoOnlySlots467
+          || payload._fcPhotoOnly451)) {
+      fcDispatchAutofill(payload, {
+        version: FC_INJECT_VERSION, success: false,
+        consent: 'manual', consentMissing: [],
+        message: 'Background checks still running — photo '
+          + 'upload waits until Auto-Fill checks finish. '
+          + 'Nothing uploaded yet.' });
+      return;
+    }
     // (v4.9.459) Exact offline JSON must be loaded (cached copy
     // offline) before any fill/save; no cache + no network stops
     // exact instead of filling with guessed/missing data.
-    if (!(await fcLoadOffline459())) {
+    // (v4.9.513) Gate payload: load in background so captcha
+    // starts now; fcWaitGate513 enforces it before full fill.
+    if (gate513 && !payload._fcRequestMode) {
+      void fcLoadOffline459().catch(() => false);
+    } else if (!(await fcLoadOffline459())) {
       fcDispatchAutofill(payload, { version: FC_INJECT_VERSION,
         success: false, consent: 'manual', consentMissing: [],
         requestMode: !!payload._fcRequestMode,
@@ -26627,18 +27172,23 @@ candidates.sort((a, b) => a.rank - b.rank);
       // save/Next; Full and Tab Auto = existing sequence
       // (one tab inject -> save -> continue; consent auto-tick
       // when complete, Submit manual).
-      if (fcAutofillMode428(payload) === 'tab') {
+      if (fcAutofillMode428(payload) === 'tab'
+          && (!gate513 || gate513.state === 'released')) {
         fcArmTabFillWatch433(payload, 'halnagad');
       }
       // (v4.9.444) Halnagad Full and Tab Auto are the same
       // sequence: one tab inject -> save -> continue, image
       // proof exact, consent auto-tick when complete.
       // Tab Fill stays manual Next.
-      await runHalnagadSequential(payload,
+      const halDetail513 = await runHalnagadSequential(payload,
         fcAutofillMode428(payload) === 'tab'
           ? { tabFill428: true }
           : { unified444: true,
               mode444: fcAutofillMode428(payload) });
+      if (fcAutofillMode428(payload) === 'tab'
+          && halDetail513 && halDetail513.success !== false) {
+        fcArmTabFillWatch433(payload, 'halnagad');
+      }
       if (fcAutofillMode428(payload) === 'tab') {
         fcMarkTabFillDone433(payload, 'halnagad',
           fcTabFillCurrentKey433('halnagad'));
@@ -26646,6 +27196,13 @@ candidates.sort((a, b) => a.rank - b.rank);
     }
     else {
       const fullNormal = async (verified478) => {
+        if (!(await fcWaitGate513(payload, 'full fill'))) {
+          fcDispatchAutofill(payload, {
+            version: FC_INJECT_VERSION, success: false,
+            consent: 'manual', consentMissing: [],
+            message: fcGateFailMessage513(payload) });
+          return;
+        }
         // (v4.9.478) Already-verified same head: save
         // JSON once in background before full fill;
         // later presses delta-check / no-change skip.
