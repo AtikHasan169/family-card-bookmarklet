@@ -1050,7 +1050,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.522-live';
+const CURRENT_VERSION_TAG = 'v4.9.523-live';
 // (v4.9.243) Cross-Chrome-tab panel data (bookmarklet session
 // publish/seed); injector requirement unchanged from v4.9.242.
 // (v4.9.248) The panel requires injector v125. The bookmarklet
@@ -1059,7 +1059,7 @@ const CURRENT_VERSION_TAG = 'v4.9.522-live';
 // after an update — even when a bfcache/SPA restore resurrects
 // the old closure. The banner shows only while the replacement
 // is still loading.
-const EXPECTED_INJECTOR_VERSION = 'v377';
+const EXPECTED_INJECTOR_VERSION = 'v378';
 
 
 let injectorVersionKnown = '';
@@ -13407,9 +13407,10 @@ function initApp() {
       }
       const reader = new FileReader();
       reader.onload = (evt) => {
-        const b64 = String(evt.target.result || '').split(',')[1] || '';
+        const dataUrl523 = String(evt.target.result || '');
+        const b64 = dataUrl523.split(',')[1] || '';
         if (!b64) { setStatus('Could not read this photo.', 'err'); return; }
-        openCropForPhotoSlot(slot, b64, file.name, 'upload');
+        openCropForPhotoSlot(slot, b64, file.name, 'upload', dataUrl523);
       };
       reader.onerror = () => setStatus('Could not read this photo.', 'err');
       reader.readAsDataURL(file);
@@ -21005,19 +21006,23 @@ function saveSessionStateNow() {
     }
     // (v4.9.484) Session copy drops pre-crop originals (duplicate
     // bytes) so NID uploads fit tab storage; live state keeps them.
-    const sessionDoc484 = (list) => (Array.isArray(list) ? list : [])
+    const sessionDoc484 = (list, keepFormOriginal523) => (Array.isArray(list) ? list : [])
       .map((it) => {
         if (!it || typeof it !== 'object') return it;
         const copy = { ...it };
         delete copy.originalBase64;
-        delete copy.originalDataUrl;
+        // (v4.9.523) Form Photos keep their owner-bound pre-crop
+        // original in session so re-crop after reload starts from
+        // the original, never the tiny final. Document originals
+        // still drop for tab-storage quota.
+        if (!keepFormOriginal523) delete copy.originalDataUrl;
         delete copy.preview;
         return copy;
       });
     const payload = {
       head: sessionDoc484(state.head),
       other: sessionDoc484(state.other),
-      pulledImages: sessionDoc484(state.pulledImages),
+      pulledImages: sessionDoc484(state.pulledImages, true),
       lastExtracted: state.lastExtracted,
       halnagad: (() => {
         if (!state.lastExtracted) return null;
@@ -26500,9 +26505,23 @@ function showPulledPhoto(item) {
   $('fcZoomResetBtn').textContent = '100%';
   $('fcViewerTitle').textContent = item.name || 'Draft photo';
   const metaBox = $('fcViewerMeta');
-  metaBox.innerHTML = item.captured
-    ? '<div style="color:#a1a1aa; text-align:center; padding:10px;">Captured in the panel — Auto-Fill will upload this to the form.</div>'
-    : '<div style="color:#a1a1aa; text-align:center; padding:10px;">Pulled from the form — this is the photo the site has on file.</div>';
+  const meta523 = fcPhotoMetaText523(item);
+  metaBox.innerHTML = '<div style="color:#a1a1aa; text-align:center; padding:10px;">'
+    + (item.captured
+      ? 'Captured in the panel — Auto-Fill will upload this to the form.'
+      : 'Pulled from the form — this is the photo the site has on file.')
+    + (meta523 ? '<br>' + meta523 : '') + '</div>';
+  if (!fcPhotoMeta523(item) || !fcPhotoMeta523(item).w) {
+    const probe523 = new Image();
+    probe523.onload = () => {
+      item._photoMeta523 = { ...(item._photoMeta523 || {}),
+        w: probe523.naturalWidth, h: probe523.naturalHeight,
+        mime: fcPhotoDataUrlMime523(item.dataUrl),
+        bytes: base64ByteLength(item.dataUrl) };
+      if ($('fcViewerImg').src === item.dataUrl) showPulledPhoto(item);
+    };
+    probe523.src = item.dataUrl;
+  }
   modal.style.display = 'flex';
 }
 
@@ -26633,10 +26652,40 @@ function togglePulledCard() {
 // slot, house included. A capture is compressed to fit before it is
 // stored, so the upload cannot be rejected for size.
 const PHOTO_SLOTS = [
-  { slot: 'image', name: 'Applicant photo', maxBytes: 204800 },
-  { slot: 'signature', name: 'Signature', maxBytes: 204800 },
-  { slot: 'house_image', name: 'House photo', maxBytes: 204800 }
+  { slot: 'image', name: 'Applicant photo', maxBytes: 204800, w: 180, h: 200 },
+  { slot: 'signature', name: 'Signature', maxBytes: 204800, w: 200, h: 80 },
+  { slot: 'house_image', name: 'House photo', maxBytes: 204800, w: 600, h: 400 }
 ];
+// (v4.9.523) Website-identical Form Photo quality handling:
+// exact dimensions above, max 204800 bytes, JPEG quality 0.85
+// once. No 2x guess, no extra panel/injector lowering.
+const FC_PHOTO_JPEG_QUALITY523 = 0.85;
+function fcPhotoDataUrlMime523(value) {
+  const m = String(value || '').match(/^data:(image\/[a-z0-9.+-]+);base64,/i);
+  return m ? m[1].toLowerCase().replace('image/jpg', 'image/jpeg') : '';
+}
+function fcPhotoMeta523(entry) {
+  if (!entry || typeof entry !== 'object') return null;
+  const raw = String(entry.dataUrl || '');
+  const mime = fcPhotoDataUrlMime523(raw)
+    || String((entry._photoMeta523 && entry._photoMeta523.mime) || '');
+  const bytes = raw.startsWith('data:')
+    ? base64ByteLength(raw)
+    : Number((entry._photoMeta523 && entry._photoMeta523.bytes) || 0);
+  const w = Number((entry._photoMeta523 && entry._photoMeta523.w) || 0);
+  const h = Number((entry._photoMeta523 && entry._photoMeta523.h) || 0);
+  if (!mime && !bytes && !w) return null;
+  return { w, h, mime, bytes };
+}
+function fcPhotoMetaText523(entry) {
+  const m = fcPhotoMeta523(entry);
+  if (!m) return '';
+  const parts = [];
+  if (m.w && m.h) parts.push(m.w + '×' + m.h);
+  if (m.mime) parts.push(m.mime === 'image/png' ? 'PNG' : 'JPG');
+  if (m.bytes) parts.push(Math.max(1, Math.round(m.bytes / 1024)) + ' KB');
+  return parts.join(' · ');
+}
 function photoSlotDef(slot) {
   return PHOTO_SLOTS.find((s) => s.slot === slot) || null;
 }
@@ -26665,7 +26714,12 @@ function compressBase64ToLimit(b64, maxBytes) {
         const cv = document.createElement('canvas');
         cv.width = Math.max(1, Math.round(ww));
         cv.height = Math.max(1, Math.round(hh));
-        cv.getContext('2d').drawImage(img, 0, 0, cv.width, cv.height);
+        const cx523 = cv.getContext('2d');
+        cx523.fillStyle = '#ffffff';
+        cx523.fillRect(0, 0, cv.width, cv.height);
+        cx523.imageSmoothingEnabled = true;
+        cx523.imageSmoothingQuality = 'high';
+        cx523.drawImage(img, 0, 0, cv.width, cv.height);
         return cv.toDataURL('image/jpeg', q).split(',')[1] || b64;
       };
       let q = 0.85;
@@ -26718,17 +26772,24 @@ function fcPhotoReplaceCarriers(existing) {
   if (oldHash) out.oldHash = oldHash;
   return out;
 }
-function setPulledPhoto(slot, b64, source) {
+function setPulledPhoto(slot, b64, source, opts523) {
   slot = normalizePhotoSlot(slot);
   const def = photoSlotDef(slot);
   if (!def || !b64) return null;
   state.pulledImages = canonicalPulledImages(state.pulledImages || []);
   const list = state.pulledImages;
   const existing = list.find((im) => im && im.slot === slot);
+  const o523 = opts523 || {};
+  const mime523 = (o523.mime === 'image/png' || o523.mime === 'image/jpeg')
+    ? o523.mime : 'image/jpeg';
   const entry = stampPhotoEntry({
     slot,
     name: def.name,
-    dataUrl: 'data:image/jpeg;base64,' + b64,
+    dataUrl: 'data:' + mime523 + ';base64,' + b64,
+    ...(o523.originalDataUrl
+      ? { originalDataUrl: o523.originalDataUrl } : {}),
+    _photoMeta523: { w: Number(o523.w || def.w), h: Number(o523.h || def.h),
+      mime: mime523, bytes: base64ByteLength(b64) },
     captured: true,
     source: source || 'camera',
     replace: source === 'camera' || source === 'upload' || !!existing,
@@ -26824,12 +26885,20 @@ function renderFormPhotoSlots() {
     row.className = 'form-photo-row';
     row.style.cssText = 'display:flex; align-items:center; gap:10px; padding:8px 4px; border-bottom:1px solid var(--border);';
     const thumb = document.createElement('div');
-    thumb.style.cssText = 'flex:0 0 auto; width:64px; height:64px; border-radius:8px; overflow:hidden; background:var(--surface-muted); border:1px solid var(--border); display:flex; align-items:center; justify-content:center;';
+    // (v4.9.523) Aspect-correct preview: Signature/House are
+    // never centre-cropped by a square thumbnail.
+    const thumbW523 = def.slot === 'signature' ? 88
+      : def.slot === 'house_image' ? 72 : 58;
+    const thumbH523 = Math.round(thumbW523 * def.h / def.w);
+    thumb.style.cssText = 'flex:0 0 auto; width:' + thumbW523 + 'px; height:'
+      + thumbH523 + 'px; border-radius:8px; overflow:hidden; background:'
+      + (def.slot === 'signature' ? '#ffffff' : 'var(--surface-muted)')
+      + '; border:1px solid var(--border); display:flex; align-items:center; justify-content:center;';
     if (entry) {
       const img = document.createElement('img');
       img.src = entry.dataUrl;
       img.alt = def.name;
-      img.style.cssText = 'display:block; width:100%; height:100%; object-fit:cover; cursor:pointer;';
+      img.style.cssText = 'display:block; width:100%; height:100%; object-fit:contain; cursor:pointer;';
       img.addEventListener('click', () => showPulledPhoto(entry));
       thumb.appendChild(img);
     } else {
@@ -26847,9 +26916,28 @@ function renderFormPhotoSlots() {
     mid.appendChild(name);
     const hint = document.createElement('div');
     hint.style.cssText = 'font-size:11px; color:var(--text-sub);';
-    hint.textContent = entry && entry.replace
-      ? 'Replaces the pulled photo on Auto-Fill'
-      : `Max ${Math.round(def.maxBytes / 1024)} KB — Auto-Fill uploads it to the form`;
+    const metaText523 = entry ? fcPhotoMetaText523(entry) : '';
+    hint.textContent = entry
+      ? [metaText523, entry.replace
+          ? 'Replaces the pulled photo on Auto-Fill'
+          : 'Auto-Fill uploads it to the form'].filter(Boolean).join(' — ')
+      : `${def.w}×${def.h} · Max ${Math.round(def.maxBytes / 1024)} KB — Auto-Fill uploads it to the form`;
+    if (entry && entry.dataUrl && entry.dataUrl.startsWith('data:')
+        && !(entry._photoMeta523 && entry._photoMeta523.w)) {
+      const probe523 = new Image();
+      probe523.onload = () => {
+        entry._photoMeta523 = { w: probe523.naturalWidth,
+          h: probe523.naturalHeight,
+          mime: fcPhotoDataUrlMime523(entry.dataUrl),
+          bytes: base64ByteLength(entry.dataUrl) };
+        if (hint.isConnected) {
+          hint.textContent = [fcPhotoMetaText523(entry), entry.replace
+            ? 'Replaces the pulled photo on Auto-Fill'
+            : 'Auto-Fill uploads it to the form'].filter(Boolean).join(' — ');
+        }
+      };
+      probe523.src = entry.dataUrl;
+    }
     mid.appendChild(hint);
     row.appendChild(mid);
     const camBtn = document.createElement('button');
@@ -26897,6 +26985,7 @@ let photoSlotUploadTarget = null;
 // its source ('camera' | 'upload') for the Retake label.
 let activePhotoSlot = null;
 let activePhotoSource = null;
+let activePhotoOriginalDataUrl523 = null;
 let activePhotoGeneration = 0;
 // (v4.9.521) Owner key at crop open: '' = pending/no owner, so
 // extraction landing during crop adopts instead of rejecting.
@@ -26937,12 +27026,16 @@ function openPhotoSlotUpload(slot) {
 // Open the crop editor on a fresh form-photo capture (camera shot or
 // uploaded file). Never auto-scans: a portrait/signature/house photo
 // is not a document. Apply Crop stores it via setPulledPhoto.
-function openCropForPhotoSlot(slot, b64, name, source) {
+function openCropForPhotoSlot(slot, b64, name, source, originalDataUrl523) {
   if (!photoSlotDef(slot) || !b64) return;
   activePhotoSlot = slot;
   activePhotoGeneration = familyGeneration;
   activePhotoOwnerKey521 = fcPhotoOwnerKey521(currentPhotoOwner());
   activePhotoSource = source || 'camera';
+  // (v4.9.523) Preserve the untouched camera/upload original
+  // (correct mime) for re-crop/session; final is derived once.
+  activePhotoOriginalDataUrl523 = originalDataUrl523
+    || ('data:image/jpeg;base64,' + b64);
   activeCategory = null;
   activeCropItem = null;
   activeCropName = name || (photoSlotDef(slot).name + '.jpg');
@@ -26971,10 +27064,11 @@ function openCropForPhotoSlot(slot, b64, name, source) {
     $('cropModal').classList.remove('open');
     activePhotoSlot = null;
     activePhotoSource = null;
+    activePhotoOriginalDataUrl523 = null;
     setStatus('Could not load this photo for cropping.', 'err');
   };
   $('cropModal').classList.add('open');
-  rawImage.src = 'data:image/jpeg;base64,' + b64;
+  rawImage.src = activePhotoOriginalDataUrl523;
 }
 
 // (v38) Reset the Draft Photos (from website): the pulled photos
@@ -29169,7 +29263,7 @@ function freeRegionDataUrl(canvas) {
 // mapped through the same transform. Returns null when no slot is
 // open (or the editor has no photo yet); the caller falls back to
 // the old display-canvas save.
-function slotCropDataUrl() {
+function slotCropCanvas523() {
   const slot = activePhotoSlot || (activeCropItem && activeCropItem.slot);
   const size = slot ? photoSlotOutputSize(slot) : null;
   const canvas = $('cropCanvas');
@@ -29177,13 +29271,16 @@ function slotCropDataUrl() {
   const out = document.createElement('canvas');
   out.width = size.w; out.height = size.h;
   const ctx = out.getContext('2d');
-  ctx.fillStyle = '#000000';
+  // (v4.9.523) White, never black: transparent Signature PNG
+  // composites on white exactly as the website path does.
+  ctx.fillStyle = '#ffffff';
   ctx.fillRect(0, 0, size.w, size.h);
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
   const rad = (rotationAngle * Math.PI) / 180;
   const cos = Math.abs(Math.cos(rad)), sin = Math.abs(Math.sin(rad));
   const boundW = rawImage.width * cos + rawImage.height * sin;
   const boundH = rawImage.width * sin + rawImage.height * cos;
-  // Cover fit, exactly as drawCropCanvas shows it.
   const fitScale = Math.max(canvas.width / boundW, canvas.height / boundH);
   const totalScale = fitScale * zoomLevel;
   if (cropRatio === 'free' && freeCropRect) {
@@ -29197,9 +29294,52 @@ function slotCropDataUrl() {
   ctx.scale(totalScale, totalScale);
   ctx.rotate(rad);
   ctx.drawImage(rawImage, -rawImage.width / 2, -rawImage.height / 2);
-  return out.toDataURL('image/jpeg', 0.85).split(',')[1];
+  return { canvas: out, slot, w: size.w, h: size.h };
 }
-
+// Encode the rendered slot canvas ONCE at website handling:
+// Signature PNG first (website accepts PNG; no forced JPEG),
+// otherwise JPEG quality 0.85. Only an oversize result lowers
+// quality/dimensions, always re-encoding from the same canvas
+// pixels — never from an already-encoded JPEG generation.
+function slotCropResult523() {
+  const rendered = slotCropCanvas523();
+  if (!rendered) return null;
+  const limit = photoSlotMaxBytes(rendered.slot);
+  const encode = (cv, mime, q) => {
+    const url = q === undefined ? cv.toDataURL(mime)
+      : cv.toDataURL(mime, q);
+    const b64 = url.split(',')[1] || '';
+    return { b64, mime, w: cv.width, h: cv.height,
+      bytes: base64ByteLength(b64) };
+  };
+  if (rendered.slot === 'signature') {
+    const png = encode(rendered.canvas, 'image/png');
+    if (png.b64 && png.bytes <= limit) return png;
+  }
+  let cv = rendered.canvas;
+  for (let round = 0; round < 5; round++) {
+    for (let q = FC_PHOTO_JPEG_QUALITY523; q >= 0.35; q -= 0.07) {
+      const out = encode(cv, 'image/jpeg',
+        Math.round(q * 100) / 100);
+      if (out.b64 && out.bytes <= limit) return out;
+    }
+    const smaller = document.createElement('canvas');
+    smaller.width = Math.max(1, Math.round(cv.width * 0.85));
+    smaller.height = Math.max(1, Math.round(cv.height * 0.85));
+    const cx = smaller.getContext('2d');
+    cx.fillStyle = '#ffffff';
+    cx.fillRect(0, 0, smaller.width, smaller.height);
+    cx.imageSmoothingEnabled = true;
+    cx.imageSmoothingQuality = 'high';
+    cx.drawImage(cv, 0, 0, smaller.width, smaller.height);
+    cv = smaller;
+  }
+  return encode(cv, 'image/jpeg', 0.35);
+}
+function slotCropDataUrl() {
+  const r = slotCropResult523();
+  return r ? r.b64 : null;
+}
 function detectDocumentInImage(img) {
   // Downscale, greyscale, detect the quad, scale corners back to full size.
   const maxW = 480;
@@ -29733,6 +29873,7 @@ function setupNativeCropper() {
     activeCategory = null;
     activePhotoSlot = null;
     activePhotoSource = null;
+    activePhotoOriginalDataUrl523 = null;
     if (photoSlot) {
       if (photoSource === 'camera') openPhotoSlotCamera(photoSlot);
       else openPhotoSlotUpload(photoSlot);
@@ -29797,7 +29938,8 @@ function setupNativeCropper() {
     // site's output size — no re-encode of the display canvas, no
     // black bars, no quality drop. Any other crop keeps the old
     // display-canvas save.
-    const slotB64 = cropSlotActive() ? slotCropDataUrl() : null;
+    const slotResult523 = cropSlotActive() ? slotCropResult523() : null;
+    const slotB64 = slotResult523 ? slotResult523.b64 : null;
     const b64 = slotB64 || ((cropRatio === 'free' && freeCropRect)
       ? freeRegionDataUrl(canvas)
       : canvas.toDataURL('image/jpeg', 0.85).split(',')[1]);
@@ -29822,8 +29964,7 @@ function setupNativeCropper() {
         staleCrop414();
         return;
       } else if (croppedItem.slot) {
-        const fitted414 = await compressBase64ToLimit(
-          b64, photoSlotMaxBytes(croppedItem.slot));
+        const fitted414 = b64; // already website-encoded once
         if (!stillCurrent414()
             || !state.pulledImages.includes(croppedItem)) {
           staleCrop414();
@@ -29831,8 +29972,14 @@ function setupNativeCropper() {
         }
         Object.assign(croppedItem,
           fcPhotoReplaceCarriers(croppedItem));
-        if (!croppedItem.originalDataUrl) croppedItem.originalDataUrl = croppedItem.dataUrl;
-        croppedItem.dataUrl = 'data:image/jpeg;base64,' + fitted414;
+        // (v4.9.523) Keep the true pre-crop original only; never
+        // promote the tiny final to "original" for later re-crop.
+        croppedItem.dataUrl = 'data:'
+          + ((slotResult523 && slotResult523.mime) || 'image/jpeg')
+          + ';base64,' + fitted414;
+        if (slotResult523) croppedItem._photoMeta523 = {
+          w: slotResult523.w, h: slotResult523.h,
+          mime: slotResult523.mime, bytes: slotResult523.bytes };
         // (v4.9.94) A re-crop is a deliberate edit of a camera/upload
         // photo — mark it to replace the form's photo on Auto-Fill,
         // even when the entry was restored from an old export/session
@@ -29886,7 +30033,9 @@ function setupNativeCropper() {
       const slotGeneration = activePhotoGeneration;
       activePhotoSlot = null;
       activePhotoSource = null;
-      const fitted = await compressBase64ToLimit(b64, photoSlotMaxBytes(slot));
+      const fitted = b64; // already website-encoded once
+      const original523 = activePhotoOriginalDataUrl523;
+      activePhotoOriginalDataUrl523 = null;
       if (!stillCurrent414()
           || (Number(slotGeneration) !== Number(familyGeneration)
             && !(cropPendingOpen521
@@ -29895,9 +30044,15 @@ function setupNativeCropper() {
         staleCrop414();
         return;
       }
-      setPulledPhoto(slot, fitted, source);
+      const saved523 = setPulledPhoto(slot, fitted, source, {
+        mime: slotResult523 && slotResult523.mime,
+        w: slotResult523 && slotResult523.w,
+        h: slotResult523 && slotResult523.h,
+        originalDataUrl: original523 });
       const def = photoSlotDef(slot);
-      setStatus(`${def ? def.name : 'Photo'} saved — ready for Auto-Fill.`, 'ok');
+      setStatus(`${def ? def.name : 'Photo'} saved`
+        + (saved523 ? ' — ' + fcPhotoMetaText523(saved523) : '')
+        + ' — ready for Auto-Fill.', 'ok');
     } else if (activeCategory
         && Number(activeCategoryGeneration) !== Number(familyGeneration)) {
       activeCategory = null; retakeItem = null;
@@ -40033,7 +40188,7 @@ function fcRegistryPhotos455() {
       owner: it.owner, hash: it.hash,
       oldPath: it.oldPath || undefined,
       sourcePath: it.sourcePath || undefined,
-      oldHash: it.oldHash || undefined })),
+      oldHash: it.oldHash || undefined, originalDataUrl: it.originalDataUrl || undefined, _photoMeta523: it._photoMeta523 || undefined })),
   };
 }
 // (v4.9.470) Submitted MongoDB data source. Website submit
@@ -43801,6 +43956,12 @@ function restoreImportedImages(images, opts509) {
         if (im.source) sameBytes.source = im.source;
         if (im.sourceProof) sameBytes.sourceProof = im.sourceProof;
         if (im.sourceRecord) sameBytes.sourceRecord = im.sourceRecord;
+        if (!sameBytes.originalDataUrl && im.originalDataUrl) {
+          sameBytes.originalDataUrl = im.originalDataUrl;
+        }
+        if (!sameBytes._photoMeta523 && im._photoMeta523) {
+          sameBytes._photoMeta523 = im._photoMeta523;
+        }
         stampPhotoEntry(sameBytes, importHeadOwner);
         return;
       }
@@ -43820,6 +43981,8 @@ function restoreImportedImages(images, opts509) {
       if (im.oldPath) entry.oldPath = im.oldPath;
       if (im.sourcePath) entry.sourcePath = im.sourcePath;
       if (im.oldHash) entry.oldHash = im.oldHash;
+      if (im.originalDataUrl) entry.originalDataUrl = im.originalDataUrl;
+      if (im._photoMeta523) entry._photoMeta523 = im._photoMeta523;
       if (isHttpsPhotoEntry(im)) {
         // Preserve original stamp/hash exactly (already strict-proven).
         entry.owner = { ...im.owner };

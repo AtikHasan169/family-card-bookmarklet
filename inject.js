@@ -257,7 +257,7 @@
   // direct GET /captcha + one immediate form capture (first valid
   // wins; direct verify even on form page, programme-empty cannot
   // block captcha), captcha Refresh/Ask Again, popup Stop route.
-  const FC_INJECT_ACTUAL_VERSION = 'v377';
+  const FC_INJECT_ACTUAL_VERSION = 'v378';
   // (v130) Transition shim: this file is always fetched fresh
   // (cache-busted), while bookmarklet.js/sidepanel.js can be a
   // cached older pair whose exact-equality gate expects its own
@@ -33103,11 +33103,11 @@ candidates.sort((a, b) => a.rank - b.rank);
         fcReqThrowIfCancelled('photo-' + slot);
       }
       try {
-        // Same normalization as real-owner: JPEG <=204800 always.
+        // Same normalization as real-owner: JPEG/PNG <=204800, bytes unchanged.
         let file;
         try {
           file = await pulledPhotoToFile(o.mediaVm || owner, im.dataUrl, slot,
-            { forceJpeg: true, timeoutMs: 8000,
+            { timeoutMs: 8000,
               deadline: Date.now() + 45000,
               stopCheck: () => fcRequestCancelled, vms: o.vms,
               onByteHash: (hash) => { if (hash) im.byteHash = hash; } });
@@ -33207,14 +33207,20 @@ candidates.sort((a, b) => a.rank - b.rank);
   async function fcReqCompressDataUrl(dataUrl, maxBytes, opts) {
     const o = opts || {};
     const raw = String(dataUrl || '');
-    const limit = maxBytes || 200000;
+    const limit = maxBytes || 204800;
     // (v208) Halnagad compress failure is exact Missing for that
     // slot: never resolve raw/oversize/https as if it saved.
     if (!raw.startsWith('data:image/')) {
       throw new Error('photo compress failed — Missing: photo bytes are not a data image');
     }
-    const approx = Math.floor((raw.split(',')[1] || '').length * 3 / 4);
-    if (approx <= limit) return raw;
+    const b64part523 = (raw.split(',')[1] || '').replace(/\s+/g, '');
+    const pad523 = (b64part523.match(/=+$/) || [''])[0].length;
+    const approx = Math.max(0,
+      Math.floor(3 * b64part523.length / 4) - pad523);
+    // (v4.9.523) Fitting JPEG/PNG bytes pass through unchanged —
+    // halnagad handling is the website's, no 0.72 recompression.
+    if (approx <= limit
+        && /^data:image\/(jpeg|jpg|png);base64,/i.test(raw)) return raw;
     const deadline = Math.min(o.deadline || Infinity,
       Date.now() + (Number(o.timeoutMs) > 0 ? Number(o.timeoutMs) : 15000));
     return await new Promise((resolve, reject) => {
@@ -33241,25 +33247,54 @@ candidates.sort((a, b) => a.rank - b.rank);
       const img = new Image();
       img.onload = () => {
         try {
-          let scale = Math.min(1, 1000 / Math.max(img.naturalWidth || 1, img.naturalHeight || 1));
-          const attempt = () => {
-            try {
-              const c = document.createElement('canvas');
-              c.width = Math.max(1, Math.round((img.naturalWidth || 1) * scale));
-              c.height = Math.max(1, Math.round((img.naturalHeight || 1) * scale));
-              const ctx = c.getContext('2d');
-              if (!ctx) { fail('canvas unavailable'); return; }
-              ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height);
-              ctx.drawImage(img, 0, 0, c.width, c.height);
-              const out = c.toDataURL('image/jpeg', 0.72);
-              const size = Math.floor((out.split(',')[1] || '').length * 3 / 4);
-              if (size <= limit) finish(resolve, out);
-              else if (scale < 0.2) fail('photo still ' + size
-                + ' bytes after compression (limit ' + limit + ')');
-              else { scale *= 0.75; attempt(); }
-            } catch (e) { fail((e && e.message) || 'canvas encode failed'); }
+          // Oversize/unsupported only: render once at the exact
+          // website slot size (cover), Signature PNG first, then
+          // JPEG quality 0.85 — lowering only if still oversize,
+          // always from the same canvas pixels.
+          const dims523 = { image: [180, 200],
+            signature: [200, 80], house_image: [600, 400] }[o.slot]
+            || [img.naturalWidth || 1, img.naturalHeight || 1];
+          const c = document.createElement('canvas');
+          c.width = dims523[0]; c.height = dims523[1];
+          const ctx = c.getContext('2d');
+          if (!ctx) { fail('canvas unavailable'); return; }
+          ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height);
+          ctx.imageSmoothingEnabled = true;
+          ctx.imageSmoothingQuality = 'high';
+          const cover523 = Math.max(c.width / (img.naturalWidth || 1),
+            c.height / (img.naturalHeight || 1));
+          const dw523 = (img.naturalWidth || 1) * cover523;
+          const dh523 = (img.naturalHeight || 1) * cover523;
+          ctx.drawImage(img, (c.width - dw523) / 2,
+            (c.height - dh523) / 2, dw523, dh523);
+          const sizeOf523 = (url) => {
+            const p = (url.split(',')[1] || '').replace(/\s+/g, '');
+            const pad = (p.match(/=+$/) || [''])[0].length;
+            return Math.max(0, Math.floor(3 * p.length / 4) - pad);
           };
-          attempt();
+          if (o.slot === 'signature') {
+            const png523 = c.toDataURL('image/png');
+            if (sizeOf523(png523) <= limit) { finish(resolve, png523); return; }
+          }
+          let cv523 = c;
+          for (let round = 0; round < 5; round++) {
+            for (let q = 0.85; q >= 0.35; q -= 0.07) {
+              const out = cv523.toDataURL('image/jpeg',
+                Math.round(q * 100) / 100);
+              if (sizeOf523(out) <= limit) { finish(resolve, out); return; }
+            }
+            const smaller = document.createElement('canvas');
+            smaller.width = Math.max(1, Math.round(cv523.width * 0.85));
+            smaller.height = Math.max(1, Math.round(cv523.height * 0.85));
+            const cx = smaller.getContext('2d');
+            cx.fillStyle = '#fff';
+            cx.fillRect(0, 0, smaller.width, smaller.height);
+            cx.imageSmoothingEnabled = true;
+            cx.imageSmoothingQuality = 'high';
+            cx.drawImage(cv523, 0, 0, smaller.width, smaller.height);
+            cv523 = smaller;
+          }
+          fail('photo still over ' + limit + ' bytes after compression');
         } catch (e) { fail((e && e.message) || 'photo decode failed'); }
       };
       img.onerror = () => fail('photo could not be decoded');
@@ -40999,13 +41034,13 @@ candidates.sort((a, b) => a.rank - b.rank);
                 // /show read-back proof decides the slot.
                 const entry = fcReqPanelPhoto(payload, f);
                 const file = await pulledPhotoToFile(vm, value, f,
-                  { ...photoOpts, forceJpeg: true, vms: [vm],
+                  { ...photoOpts, vms: [vm],
                     onByteHash: (hash) => {
                       if (hash && entry) entry.byteHash = hash;
                     } });
                 value = await photoFileToDataUrl(file, photoOpts);
               }
-              a[f] = await fcReqCompressDataUrl(value, 200000, photoOpts);
+              a[f] = await fcReqCompressDataUrl(value, 204800, { ...photoOpts, slot: f });
             } catch (photoErr) {
               if (photoErr && photoErr.stopped) throw photoErr;
               // (v214) Halnagad link-by-reference: relative
@@ -49806,6 +49841,15 @@ candidates.sort((a, b) => a.rank - b.rank);
 
   function downscaleDataUrl(dataUrl, opts) {
     const o = opts || {};
+    // (v4.9.523) Pull byte pass-through: a fitting website
+    // JPEG/PNG is never re-encoded for the panel.
+    const raw523 = String(dataUrl || '');
+    if (/^data:image\/(jpeg|jpg|png);base64,/i.test(raw523)) {
+      const p523 = (raw523.split(',')[1] || '').replace(/\s+/g, '');
+      const pad523 = (p523.match(/=+$/) || [''])[0].length;
+      if (Math.max(0, Math.floor(3 * p523.length / 4) - pad523)
+          <= 204800) return Promise.resolve(raw523);
+    }
     const ms = Math.max(1, Math.min(Number(o.timeoutMs) || 8000,
       o.deadline ? Math.max(1, o.deadline - Date.now()) : 8000));
     return new Promise((resolve, reject) => {
@@ -49835,8 +49879,13 @@ candidates.sort((a, b) => a.rank - b.rank);
           const canvas = document.createElement('canvas');
           canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
           canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
-          canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
-          finish(resolve, canvas.toDataURL('image/jpeg', 0.82));
+          const cx523 = canvas.getContext('2d');
+          cx523.fillStyle = '#ffffff';
+          cx523.fillRect(0, 0, canvas.width, canvas.height);
+          cx523.imageSmoothingEnabled = true;
+          cx523.imageSmoothingQuality = 'high';
+          cx523.drawImage(img, 0, 0, canvas.width, canvas.height);
+          finish(resolve, canvas.toDataURL('image/jpeg', 0.85));
         } catch (_) { finish(resolve, dataUrl); }
       };
       img.src = dataUrl;
@@ -50583,14 +50632,18 @@ candidates.sort((a, b) => a.rank - b.rank);
         try { if (timer.unref) timer.unref(); if (poll.unref) poll.unref(); } catch (_) {}
       });
     };
-    const limit = 204800; // halnagad image save: 200KB every slot
-    const name = field + '.jpg';
+    const limit = 204800; // website max every slot
     if (!blob || !blob.size) throw new Error('Empty photo');
-    const forceJpeg = !!(opts && opts.forceJpeg);
-    if (blob.size <= limit && (forceJpeg
-      ? /^image\/(jpeg|jpg)$/i.test(blob.type || '')
-      : /^image\/(jpeg|jpg|png|webp)$/i.test(blob.type || ''))) {
-      return new File([blob], name, { type: blob.type });
+    // (v4.9.523) Website-identical: fitting JPEG/PNG bytes pass
+    // through byte-for-byte. No forceJpeg recompression — a PNG
+    // Signature stays PNG. Only oversize/unsupported converts,
+    // starting at JPEG quality 0.85 below.
+    const type523 = String(blob.type || '').toLowerCase()
+      .replace('image/jpg', 'image/jpeg');
+    const name = field + (type523 === 'image/png' ? '.png' : '.jpg');
+    if (blob.size <= limit
+        && (type523 === 'image/jpeg' || type523 === 'image/png')) {
+      return new File([blob], name, { type: type523 });
     }
     let bitmap = null;
     let objectUrl = '';
@@ -50608,6 +50661,10 @@ candidates.sort((a, b) => a.rank - b.rank);
       let w = bitmap.width || bitmap.naturalWidth;
       let h = bitmap.height || bitmap.naturalHeight;
       if (!w || !h) throw new Error('Photo could not be decoded');
+      // Oversize known slot: exact website dimensions first.
+      const dims523 = { image: [180, 200], signature: [200, 80],
+        house_image: [600, 400] }[field];
+      if (dims523 && blob.size > limit) { w = dims523[0]; h = dims523[1]; }
       for (let round = 0; round < 8; round++) {
         for (const q of [0.85, 0.75, 0.65, 0.55, 0.45, 0.35]) {
           const cv = document.createElement('canvas');
@@ -50616,6 +50673,8 @@ candidates.sort((a, b) => a.rank - b.rank);
           const ctx = cv.getContext('2d');
           ctx.fillStyle = '#ffffff';
           ctx.fillRect(0, 0, cv.width, cv.height);
+          ctx.imageSmoothingEnabled = true;
+          ctx.imageSmoothingQuality = 'high';
           ctx.drawImage(bitmap, 0, 0, cv.width, cv.height);
           const out = await bounded(() => new Promise((resolve) => cv.toBlob(resolve, 'image/jpeg', q)), 'Photo canvas encode', 5000);
           if (out && out.size <= limit) return new File([out], name, { type: 'image/jpeg' });
@@ -51616,7 +51675,7 @@ candidates.sort((a, b) => a.rank - b.rank);
           || /^[A-Za-z0-9+/=\s]{100,}$/.test(raw)) {
         try {
           file = await pulledPhotoToFile(mediaVm, raw, field,
-            { forceJpeg: true, timeoutMs: 8000 });
+            { timeoutMs: 8000 });
         } catch (_) { file = null; }
       }
       if (file && Number(file.size) > 0) {
@@ -53676,7 +53735,7 @@ candidates.sort((a, b) => a.rank - b.rank);
         }
         try {
           const file = await pulledPhotoToFile(mediaVm, im.dataUrl, field,
-            { ...photoOpOpts(), forceJpeg: true, vms: [mediaVm, vmHead, ...(allVms || [])],
+            { ...photoOpOpts(), vms: [mediaVm, vmHead, ...(allVms || [])],
               onByteHash: (hash) => { if (hash) im.byteHash = hash; } });
           attemptFile = file;
           // (v142) Actual normalized name+size for the label.
@@ -53687,8 +53746,8 @@ candidates.sort((a, b) => a.rank - b.rank);
           if (isHalnagadMediaVm(mediaVm)) {
             const hk = HALNAGAD_PHOTO_KEYS[field];
             if (!hk) throw new Error('Photo slot not available on this form');
-            // Normalized JPEG from the file (<=200KB), never the
-            // original panel dataURL (house could be 512KB/PNG).
+            // Normalized file bytes (<=204800, PNG preserved),
+            // never an oversize original panel dataURL.
             const dataUrl = await photoFileToDataUrl(file, photoOpOpts());
             if (photoStale()) return { status: 'failed', message: 'Photo run superseded by halnagad image staging' };
             if (photoStopped()) return { status: 'failed', message: 'Photo staging stopped by user', stopped: true };
