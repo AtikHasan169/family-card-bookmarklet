@@ -1050,7 +1050,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.525-live';
+const CURRENT_VERSION_TAG = 'v4.9.526-live';
 // (v4.9.243) Cross-Chrome-tab panel data (bookmarklet session
 // publish/seed); injector requirement unchanged from v4.9.242.
 // (v4.9.248) The panel requires injector v125. The bookmarklet
@@ -1059,7 +1059,7 @@ const CURRENT_VERSION_TAG = 'v4.9.525-live';
 // after an update — even when a bfcache/SPA restore resurrects
 // the old closure. The banner shows only while the replacement
 // is still loading.
-const EXPECTED_INJECTOR_VERSION = 'v380';
+const EXPECTED_INJECTOR_VERSION = 'v381';
 
 
 let injectorVersionKnown = '';
@@ -5137,6 +5137,11 @@ function paintRequestMode() {
 }
 let nidCheckEnabled = false;
 try { nidCheckEnabled = localStorage.getItem('fc_pro_nid_check') === '1'; } catch (_) {}
+// (v4.9.526) BRN method selector state, declared early (TDZ-safe
+// like nidCheckEnabled): Search default, eVerify selectable; a
+// stored legacy 'captcha' value migrates to 'search'.
+let brnCheckMethod = 'search';
+try { brnCheckMethod = localStorage.getItem('fc_pro_brn_method') === 'everify' ? 'everify' : 'search'; } catch (_) {}
 // Burst capture (v4.9.76): on by default, remembered across sessions.
 // On = one Capture tap takes BURST_SHOTS shots and the picker lets the
 // user choose one; off = one Capture tap takes a single photo straight
@@ -13417,6 +13422,16 @@ function initApp() {
     try { localStorage.setItem('fc_pro_check_proxy', checkProxyBase); } catch (_) {}
     if (typeof paintUniversalCheckBtn === 'function') paintUniversalCheckBtn();
   });
+  // (v4.9.526) BRN method selector (Search/eVerify only): visible
+  // in Settings under the proxy address, persisted on the device;
+  // a running check keeps the method it started with.
+  if ($('brnMethodSelect')) {
+    $('brnMethodSelect').value = (typeof brnCheckMethod !== 'undefined' && brnCheckMethod === 'everify') ? 'everify' : 'search';
+    $('brnMethodSelect').addEventListener('change', e => {
+      brnCheckMethod = e.target.value === 'everify' ? 'everify' : 'search';
+      try { localStorage.setItem('fc_pro_brn_method', brnCheckMethod); } catch (_) {}
+    });
+  }
   if ($('customBearerToken')) $('customBearerToken').addEventListener('input', e => {
     localStorage.setItem(STORAGE_CUSTOM_BEARER, e.target.value.trim());
     fetchCustomApiModelsDebounced();
@@ -17562,9 +17577,9 @@ function classifyNidCheckResult(input) {
 // For NID this timer starts only when the queued e-Passport POST
 // actually begins (v4.9.130).
 let NID_CHECK_TIMEOUT_MS = 60000;
-async function nidCheckPost(url, body) {
+async function nidCheckPost(url, body, timeoutMs) {
   const ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
-  const timer = ctrl ? setTimeout(() => ctrl.abort(), NID_CHECK_TIMEOUT_MS) : null;
+  const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs || NID_CHECK_TIMEOUT_MS) : null;
   try {
     const res = await fetch(url, {
       method: 'POST',
@@ -18275,16 +18290,6 @@ function createMobileCheckRows(headRecord, members) {
   });
   renderMobileCheckSummary();
   return [row];
-}
-async function guessBrnCaptcha(sessionId) {
-  // BRN only (v4.9.130): the OCR read is its own call — start
-  // returns the image at once, and the panel fires this in parallel
-  // so a slow AI never blocks a manual answer. Never rejects: a
-  // failed guess is { guess: '', ocrError } and the panel says why.
-  const r = await nidCheckPost(checkProxyUrl('brn', 'guess'), { session_id: sessionId });
-  if (r.timedOut) return { guess: '', ocrError: 'timeout', question: '' };
-  if (!r.httpOk || !r.payload || r.payload.ok !== true) return { guess: '', ocrError: 'failed', question: '' };
-  return { guess: r.payload.captcha_guess || '', ocrError: r.payload.ocr_error || '', question: r.payload.captcha_question || '' };
 }
 function nidVerdictText(verdict, reason) {
   if (verdict === 'checking') return 'Checking…';
@@ -19700,87 +19705,44 @@ function wrapNidInputWithVerdict(inputEl, targetObj, isHeadCard) {
   });
   return wrap;
 }
-// (v4.9.116; BRN-only since v4.9.130) BRN captcha flow. NID checks
-// no longer enter this code at all — they use the no-captcha
-// e-Passport POST above. The rule the user asked for: show the BRN
-// captcha IMMEDIATELY, so a slow AI never blocks a manual answer —
-// and when he submits, it must actually submit, never hang silent.
-//   * The box (image + input + Submit) goes on the card the moment
-//     start returns. The OCR guess is fired in parallel.
-//   * Guess arrives, nothing submitted, input still empty -> the
-//     guess auto-submits, as before.
-//   * Guess arrives, the user already typed something -> the guess
-//     is offered as an "AI: X" chip beside the input; a tap fills
-//     the input AND submits it. Typed text is never overwritten.
-//   * Guess arrives after a submit -> ignored entirely.
-//   * A manual Submit fires validate at once — it never waits for
-//     the guess. First validate started wins: a late guess never
-//     triggers another validate, and a later manual submit after an
-//     auto-validate is ignored (the verdict stands).
-//   * Every submit shows its result (or the error) — the 60s
-//     timeout and the 'couldn't verify' verdict still apply. An
-//     empty Submit shows 'captcha needed' but does NOT consume the
-//     session or end the run.
-//   * A fresh run on the same card supersedes the old one: its box
-//     is removed, its run is marked dead, and its promise resolves
-//     { verdict: 'unverifiable', reason: 'superseded', superseded:
-//     true } without painting — a stale verdict never overwrites
-//     the newer run, and the old batch still resolves.
+// (v4.9.526) BRN Search captcha flow: the captcha image is visible
+// from the start AND the OCR guess prefills the answer at the same
+// time, editable by hand — not only after an OCR failure. Typed or
+// focused input is never overwritten and cancels the auto-submit
+// grace; an untouched prefill auto-submits after the grace so a
+// batch never stalls on an unanswered box. A wrong captcha swaps
+// in the fresh image/session from the response and re-guesses in
+// the same box. A fresh run on the same card supersedes the old
+// one (box removed, run dead, promise resolves superseded without
+// painting). Final verdict painting/name apply belong to the
+// caller (fallback chain), unless cfg.paintFinal is set.
 // cfg: record, cardEl, start { sessionId, captchaImage }, idValue,
-// dob, validate(sessionId, idValue, dob, answer) -> { verdict,
-// reason, ... }, setVerdict(cardEl, idValue, verdict, reason),
-// onValidated(record, cardEl, idValue, out)?, solveAnswer(text)?,
-// placeholder, inputTitle?, hintText, hintNoToken, hintUnreadable.
-// Returns a promise resolving to the final verdict.
+// dob, validate(sessionId, idValue, dob, answer), guess(sessionId),
+// refresh() -> start, setVerdict, hintText, hintUnreadable,
+// autoSubmitGraceMs.
 async function runBrnCaptchaFlow(cfg) {
-  const record = cfg.record, cardEl = cfg.cardEl, start = cfg.start;
+  const record = cfg.record, cardEl = cfg.cardEl;
   const idValue = cfg.idValue, dob = cfg.dob;
   const setVerdict = cfg.setVerdict;
-  const solve = cfg.solveAnswer || function (t) { return t; };
   const boxSel = '[data-brn-captcha-box="1"]';
-
-  // Headless (no card — the batch's () => null findCard, or a
-  // standalone run): guess, then validate with it. A failed guess
-  // does NOT land unverifiable here — there is no card to show the
-  // captcha box on, so the check must not die invisible; it is
-  // deferred to a run WITH a card (see below).
   if (!cardEl || !cardEl.appendChild) {
-    const g = await guessBrnCaptcha(start.sessionId);
-    if (g.guess) {
-      const out = await cfg.validate(start.sessionId, idValue, dob, g.guess);
-      setVerdict(cardEl, idValue, out.verdict, out.reason, dob);
-      if (cfg.onValidated) cfg.onValidated(record, cardEl, idValue, out);
-      return out;
-    }
-    const reason = g.ocrError === 'no_token' ? 'captcha unreadable — OCR token not set' : 'captcha unreadable';
-    // (v4.9.128) OCR guess failed on a headless (mid-stream) check:
-    // do NOT store an 'unverifiable' verdict — the captcha stage
-    // would end invisible and the stored verdict would make the
-    // landing batch skip the member too, so the card would keep the
-    // AI spelling with no box to answer. Leave the member
-    // un-verdicted (no setVerdict call: that is what stores it);
-    // the startMidstreamCheck done() clears the in-flight flag, and
-    // the landing batch then runs this member WITH the card — the
-    // captcha box appears and "Checking..." shows until the result.
-    // Edge case: if the guess fails AFTER the landing batch already
-    // ran, the member stays un-verdicted until a manual tap or the
-    // Universal Check button runs it — acceptable, no re-run here.
-    return { verdict: 'unverifiable', reason: reason, deferred: true };
+    return { verdict: 'unverifiable', reason: 'captcha unreadable', deferred: true };
   }
-
-  const state = { submitted: false, settled: false, dead: false };
+  const state = { submitted: false, settled: false, dead: false, touched: false };
+  let current = cfg.start || {};
+  let guessSeq = 0;
+  let autoTimer = null;
   let resolveFlow = null;
   const flowPromise = new Promise((resolve) => { resolveFlow = resolve; });
-  // finish is only ever called after the box exists (from a submit
-  // or a superseding run), so the box reference below is safe.
   const boxRef = { el: null };
+  function cancelAuto() { if (autoTimer) { clearTimeout(autoTimer); autoTimer = null; } }
   function finish(out) {
     if (state.settled) return;
     state.settled = true;
+    cancelAuto();
     if (boxRef.el && boxRef.el.remove) boxRef.el.remove();
     if (resolveFlow) resolveFlow(out);
   }
-  // A fresh run on the same card supersedes the old one.
   const oldBox = cardEl.querySelector(boxSel);
   if (oldBox) {
     if (oldBox._flowState) oldBox._flowState.dead = true;
@@ -19794,115 +19756,162 @@ async function runBrnCaptchaFlow(cfg) {
   boxRef.el = box;
   box.style.cssText = 'display:flex; align-items:center; gap:6px; flex-wrap:wrap; margin:4px 10px 8px; padding:6px; border:1px solid var(--border); border-radius:6px; background:var(--surface-muted);';
   const hint = document.createElement('div');
-  hint.textContent = cfg.hintText;
+  hint.textContent = cfg.hintText || '';
   hint.style.cssText = 'font-size:11px; color:var(--muted); width:100%;';
   box.appendChild(hint);
-  // (v4.9.125) start returned ok but no captcha image: a src-less
-  // <img> shows a broken-image cross, so do not create one — show a
-  // short line instead. The input + Submit stay usable, and a retry
-  // (tap Check again) re-runs start.
-  if (start.captchaImage) {
-    const img = document.createElement('img');
-    img.setAttribute('alt', 'BRN captcha');
-    img.style.cssText = 'height:36px; border-radius:4px; background:#fff;';
-    img.src = start.captchaImage;
-    box.appendChild(img);
-  } else {
-    const noCaptcha = document.createElement('div');
-    noCaptcha.textContent = "couldn't load captcha — tap Check again";
-    noCaptcha.style.cssText = 'font-size:11px; color:var(--muted); width:100%;';
-    box.appendChild(noCaptcha);
-  }
+  let imgEl = null;
+  let noCaptchaEl = null;
   const capInput = document.createElement('input');
   capInput.type = 'text';
   capInput.dataset.brnCaptchaInput = '1';
   capInput.placeholder = cfg.placeholder || 'Captcha';
-  if (cfg.inputTitle) capInput.title = cfg.inputTitle;
   capInput.style.cssText = 'padding:4px 8px; font-size:12.5px; font-weight:600; border:1px solid var(--border); border-radius:5px; width:110px;';
+  function paintCaptchaImage(image) {
+    if (image) {
+      if (noCaptchaEl && noCaptchaEl.remove) noCaptchaEl.remove();
+      noCaptchaEl = null;
+      if (!imgEl) {
+        imgEl = document.createElement('img');
+        imgEl.setAttribute('alt', 'BRN captcha');
+        imgEl.style.cssText = 'height:36px; border-radius:4px; background:#fff;';
+        if (box.insertBefore && capInput.parentNode === box) box.insertBefore(imgEl, capInput);
+        else box.appendChild(imgEl);
+      }
+      imgEl.src = image;
+    } else if (!imgEl && !noCaptchaEl) {
+      noCaptchaEl = document.createElement('div');
+      noCaptchaEl.textContent = "couldn't load captcha — tap Check again";
+      noCaptchaEl.style.cssText = 'font-size:11px; color:var(--muted); width:100%;';
+      if (box.insertBefore && capInput.parentNode === box) box.insertBefore(noCaptchaEl, capInput);
+      else box.appendChild(noCaptchaEl);
+    }
+  }
+  paintCaptchaImage(current.captchaImage);
   const submitBtn = document.createElement('button');
   submitBtn.type = 'button';
   submitBtn.dataset.brnCaptchaSubmit = '1';
   submitBtn.textContent = 'Submit';
   submitBtn.style.cssText = 'padding:4px 10px; font-size:11.5px; font-weight:700; background:var(--accent); color:#fff; border:none; border-radius:5px; cursor:pointer;';
   async function submitAnswer(answer) {
-    if (state.dead) return { verdict: 'unverifiable', reason: 'superseded', superseded: true };
+    if (state.dead || state.settled) return { verdict: 'unverifiable', reason: 'superseded', superseded: true };
     if (state.submitted) return flowPromise;
-    state.submitted = true;
     const typed = String(answer || '').trim();
     if (!typed) {
-      // Empty Submit: say so, but do NOT consume the session or
-      // end the run — the user can still type and submit.
-      state.submitted = false;
       setVerdict(cardEl, idValue, 'unverifiable', 'captcha needed', dob);
       return { verdict: 'unverifiable', reason: 'captcha needed' };
     }
+    state.submitted = true;
+    cancelAuto();
     setVerdict(cardEl, idValue, 'checking', '');
-    // A solved answer passes through: solveBrnMathCaptcha returns
-    // '' for a plain answer (only a typed question is counted), so
-    // fall back to the typed text — never submit an empty captcha.
-    const toSend = solve(typed) || typed;
-    const out = await cfg.validate(start.sessionId, idValue, dob, toSend);
-    if (state.dead) return { verdict: 'unverifiable', reason: 'superseded', superseded: true };
-    setVerdict(cardEl, idValue, out.verdict, out.reason, dob);
-    if (cfg.onValidated) cfg.onValidated(record, cardEl, idValue, out);
+    const out = await cfg.validate(current.sessionId, idValue, dob, typed);
+    if (state.dead || state.settled) return { verdict: 'unverifiable', reason: 'superseded', superseded: true };
+    if (out && out.captchaWrong && out.freshStart && out.freshStart.sessionId) {
+      current = out.freshStart;
+      state.submitted = false;
+      state.touched = false;
+      capInput.value = '';
+      paintCaptchaImage(current.captchaImage);
+      hint.textContent = 'ভুল captcha — আবার চেষ্টা করুন';
+      setVerdict(cardEl, idValue, 'checking', '');
+      fireGuess();
+      return out;
+    }
+    if (cfg.paintFinal) {
+      setVerdict(cardEl, idValue, out.verdict, out.reason, dob);
+      if (cfg.onValidated) cfg.onValidated(record, cardEl, idValue, out);
+    }
     finish(out);
     return out;
   }
+  function fireGuess() {
+    if (typeof cfg.guess !== 'function') return;
+    const seq = ++guessSeq;
+    const sessionId = current.sessionId;
+    Promise.resolve(cfg.guess(sessionId)).then((g) => {
+      if (state.dead || state.settled || state.submitted || seq !== guessSeq) return;
+      if (g && g.guess) {
+        const typed = String(capInput.value || '').trim();
+        if (!typed && !state.touched) {
+          capInput.value = g.guess;
+          hint.textContent = (cfg.hintPrefix ? cfg.hintPrefix + ' ' : '') + 'AI পড়েছে — ভুল হলে ঠিক করে Submit করুন';
+          cancelAuto();
+          const grace = (typeof cfg.autoSubmitGraceMs === 'number') ? cfg.autoSubmitGraceMs : 1500;
+          autoTimer = setTimeout(() => {
+            autoTimer = null;
+            if (!state.touched && !state.submitted && !state.dead && !state.settled) {
+              box._brnValidatePromise = submitAnswer(capInput.value);
+            }
+          }, grace);
+        } else if (!box.querySelector('[data-brn-captcha-guess="1"]')) {
+          const chip = document.createElement('button');
+          chip.type = 'button';
+          chip.dataset.brnCaptchaGuess = '1';
+          chip.textContent = 'AI: ' + g.guess;
+          chip.style.cssText = 'padding:4px 10px; font-size:11.5px; font-weight:700; background:var(--surface); color:var(--accent); border:1px solid var(--accent); border-radius:5px; cursor:pointer;';
+          chip.addEventListener('click', () => {
+            capInput.value = g.guess;
+            box._brnValidatePromise = submitAnswer(g.guess);
+          });
+          box.appendChild(chip);
+        }
+      } else {
+        hint.textContent = cfg.hintUnreadable || 'Captcha পড়া যায়নি — নিজে লিখে Submit করুন';
+      }
+    }).catch(() => {
+      if (!state.dead && !state.settled && !state.submitted && seq === guessSeq) {
+        hint.textContent = cfg.hintUnreadable || 'Captcha পড়া যায়নি — নিজে লিখে Submit করুন';
+      }
+    });
+  }
+  capInput.addEventListener('input', () => { state.touched = true; cancelAuto(); });
+  capInput.addEventListener('focus', () => { state.touched = true; cancelAuto(); });
   submitBtn.addEventListener('click', () => {
     box._brnValidatePromise = submitAnswer(capInput.value);
   });
   box.appendChild(capInput);
   box.appendChild(submitBtn);
-  cardEl.appendChild(box);
-  // The guess runs in parallel with the box already on the card.
-  guessBrnCaptcha(start.sessionId).then((g) => {
-    if (state.dead || state.settled || state.submitted) return;
-    if (g.guess) {
-      const typed = String(capInput.value || '').trim();
-      if (!typed) {
-        box._brnValidatePromise = submitAnswer(g.guess);
-      } else {
-        // Typed already: offer the guess as a chip, never overwrite.
-        if (box.querySelector('[data-brn-captcha-guess="1"]')) return;
-        const chip = document.createElement('button');
-        chip.type = 'button';
-        chip.dataset.brnCaptchaGuess = '1';
-        chip.textContent = 'AI: ' + g.guess;
-        chip.style.cssText = 'padding:4px 10px; font-size:11.5px; font-weight:700; background:var(--surface); color:var(--accent); border:1px solid var(--accent); border-radius:5px; cursor:pointer;';
-        chip.addEventListener('click', () => {
-          capInput.value = g.guess;
-          box._brnValidatePromise = submitAnswer(g.guess);
-        });
-        box.appendChild(chip);
+  if (typeof cfg.refresh === 'function') {
+    const newBtn = document.createElement('button');
+    newBtn.type = 'button';
+    newBtn.dataset.brnCaptchaNew = '1';
+    newBtn.textContent = 'New captcha';
+    newBtn.style.cssText = 'padding:4px 10px; font-size:11.5px; font-weight:700; background:var(--surface); color:var(--accent); border:1px solid var(--accent); border-radius:5px; cursor:pointer;';
+    newBtn.addEventListener('click', async () => {
+      if (state.dead || state.settled || state.submitted) return;
+      cancelAuto();
+      const fresh = await cfg.refresh();
+      if (state.dead || state.settled) return;
+      if (!fresh || !fresh.ok) {
+        hint.textContent = (fresh && fresh.reason) || 'নতুন captcha আসেনি — আবার চেষ্টা করুন';
+        return;
       }
-    } else {
-      hint.textContent = g.ocrError === 'no_token' ? cfg.hintNoToken : cfg.hintUnreadable;
-    }
-  });
+      current = fresh;
+      state.touched = false;
+      capInput.value = '';
+      paintCaptchaImage(current.captchaImage);
+      hint.textContent = cfg.hintText || '';
+      fireGuess();
+    });
+    box.appendChild(newBtn);
+  }
+  cardEl.appendChild(box);
+  fireGuess();
   return flowPromise;
 }
 // --- end NID check (v4.9.98) ---
 
-// BRN check (v4.9.100): validate a member's BRN + DOB against the
-// real BDRIS birth register through a proxy (same proxy-address
-// helper as the NID check: empty proxy address = same-origin
-// /__brn__/, the dummy; a set address = that host's /api/brn/*
-// endpoints). Unlike NID (no-captcha e-Passport since v4.9.130),
-// BRN keeps its captcha flow: the proxy holds the BDRIS session
-// server-side; the panel only passes the BRN, DOB and a captcha
-// answer. The BDRIS captcha is a GIF maths problem ("35 + 20 = ?")
-// — the proxy OCRs it on a separate /guess call and solves the
-// maths, so captcha_guess is the ANSWER (55), and the manual box
-// asks for the answer, not the question; BirthDate is sent as
-// YYYY-MM-DD (the site rejects DD/MM/YYYY). Same immediate-captcha
-// flow as before (runBrnCaptchaFlow, v4.9.116): the box shows the
-// moment start returns, the guess runs in parallel. Verdicts live
-// in the module-level brnCheckVerdicts Map keyed by cleaned BRN;
-// the verdict span is the same [data-nid-verdict] span the NID check
-// uses (one card is either NID or BRN). Reuses nidCheckPost,
-// parseNidDob and findNidCardForRecord from the NID block. Block
-// ends at the end marker below (tests extract this whole block by
-// marker).
+// BRN check (v4.9.100) methods v4.9.526: validate a member's
+// BRN + DOB against the real BDRIS birth register through a proxy
+// (same proxy-address helper as the NID check). Two selectable
+// methods, Search default: Search shows the BDRIS captcha on the
+// card with OCR prefill (BRN + DOB only, direct JSON); eVerify
+// needs English name + mobile and has no captcha. The legacy
+// math-captcha method is deleted from the bookmarklet (formula
+// solver preserved held/unused below). Verdicts live in the
+// module-level brnCheckVerdicts Map keyed by cleaned BRN; the
+// verdict span is the same [data-nid-verdict] span the NID check
+// uses (one card is either NID or BRN). Block ends at the end
+// marker below (tests extract this whole block by marker).
 const brnCheckVerdicts = new Map();
 // (v4.9.340) Overlapping BRN checks for the same BRN+DOB join one
 // start/captcha/validate flow instead of sending duplicates.
@@ -19982,42 +19991,152 @@ function classifyBrnCheckResult(input) {
   if (statusText) return unv('BRN check failed: ' + statusText + ' — try again');
   return unv('no result from BDRIS site');
 }
-async function startBrnCheck(brn, dob) {
-  const r = await nidCheckPost(checkProxyUrl('brn', 'start'));
-  if (r.timedOut) return { ok: false, reason: 'BRN check timed out — try again' };
-  if (!r.httpOk || !r.payload || r.payload.ok !== true) {
-    // (v4.9.488) Exact start failure, same classification as
-    // validate: never a silent/generic dead check.
-    const code = String((r.payload && r.payload.code) || '').toLowerCase();
-    const errText = String((r.payload && r.payload.error) || '').trim();
-    const http = Number(r.status || 0);
-    if (code === 'brn_unreachable' || http === 502 || http === 503 || http === 504) {
-      return { ok: false, reason: 'BDRIS site unreachable — try again' };
+// (v4.9.526) BRN methods: Search (default) and eVerify only. The
+// legacy math-captcha method is deleted from the bookmarklet —
+// no selector option, no dispatch, no fallback, and the panel
+// never calls the legacy start/guess/validate endpoints (they
+// stay live in geminiweb). solveBrnMathCaptcha below is preserved
+// held/unused for possible future use.
+function normalizeBrnMethod(v) {
+  return v === 'everify' ? 'everify' : 'search';
+}
+function brnMethod() {
+  if (typeof brnCheckMethod !== 'undefined') return normalizeBrnMethod(brnCheckMethod);
+  try { return normalizeBrnMethod(localStorage.getItem('fc_pro_brn_method')); } catch (_) { return 'search'; }
+}
+function brnDobIso(dob) {
+  if (typeof dob === 'string') return dob;
+  const pad = (n) => String(n).padStart(2, '0');
+  return dob.year + '-' + pad(dob.month) + '-' + pad(dob.day);
+}
+function brnOutcomeFromPayload(r, method) {
+  if (r.timedOut) {
+    return { verdict: 'unverifiable', reason: 'check timed out — try again', cannotDecide: true, method };
+  }
+  const payload = r.payload || {};
+  const result = (payload.result && typeof payload.result === 'object') ? payload.result : null;
+  const statusText = String((result && result.status) || '').trim().toUpperCase();
+  const code = String(payload.code || '').trim().toLowerCase();
+  if (statusText === 'OCR_FAILED') {
+    return { verdict: 'unverifiable', reason: 'eVerify verified the record but the names could not be read — try again', cannotDecide: true, method, code: 'ocr_failed' };
+  }
+  const out = classifyBrnCheckResult({
+    httpOk: r.httpOk, status: r.status, ok: payload.ok,
+    code: payload.code, result: payload.result, error: payload.error,
+  });
+  out.method = method;
+  if (code) out.code = code;
+  if (payload.stage) out.stage = payload.stage;
+  if (out.verdict === 'correct') {
+    const data = (result && result.data) || null;
+    const hasNames = !!data && ['name_bangla', 'name_english']
+      .some((f) => String(data[f] || '').trim());
+    if (!hasNames) {
+      // Never nameless-correct: a SUCCESS without names cannot
+      // decide identity; the other method gets its turn.
+      return { verdict: 'unverifiable', reason: 'BRN check returned no names — try again', cannotDecide: true, method, code: code || 'nameless_success' };
     }
-    if (http === 401 || http === 403 || code === 'unauthorized' || code === 'not_configured') {
-      return { ok: false, reason: 'BRN check unauthorized' + (http ? ' (HTTP ' + http + ')' : '') + (errText ? ' — ' + errText : '') };
-    }
-    if (http === 429 || code === 'rate_limited' || code === 'too_many_requests') {
-      return { ok: false, reason: 'BRN check rate limited (HTTP 429) — try again' };
-    }
-    return { ok: false, reason: errText || (r.httpOk ? 'could not start BRN check' : 'BRN check network error' + (http ? ' (HTTP ' + http + ')' : '')) };
+    out.data = data;
+  }
+  out.cannotDecide = !(out.verdict === 'correct' || out.verdict === 'not_found');
+  return out;
+}
+function brnStartFailure(r) {
+  if (r.timedOut) return { ok: false, reason: 'BRN check timed out — try again', cannotDecide: true };
+  const code = String((r.payload && r.payload.code) || '').toLowerCase();
+  const errText = String((r.payload && r.payload.error) || '').trim();
+  const http = Number(r.status || 0);
+  if (code === 'brn_unreachable' || http === 502 || http === 503 || http === 504) {
+    return { ok: false, reason: 'BDRIS site unreachable — try again', cannotDecide: true };
+  }
+  if (http === 401 || http === 403 || code === 'unauthorized' || code === 'not_configured') {
+    return { ok: false, reason: 'BRN check unauthorized' + (http ? ' (HTTP ' + http + ')' : '') + (errText ? ' — ' + errText : ''), cannotDecide: true };
+  }
+  if (http === 429 || code === 'rate_limited' || code === 'too_many_requests') {
+    return { ok: false, reason: 'BRN check rate limited (HTTP 429) — try again', cannotDecide: true };
+  }
+  return { ok: false, reason: errText || (r.httpOk ? 'could not start BRN check' : 'BRN check network error' + (http ? ' (HTTP ' + http + ')' : '')), cannotDecide: true };
+}
+async function startBrnSearch() {
+  const r = await nidCheckPost(checkProxyUrl('brn', 'search/start'), {});
+  if (r.timedOut || !r.httpOk || !r.payload || r.payload.ok === false || !r.payload.session_id) {
+    return brnStartFailure(r);
   }
   return { ok: true, sessionId: r.payload.session_id, captchaImage: r.payload.captcha_image || '' };
 }
-async function validateBrnCheck(sessionId, brn, dob, captcha) {
-  const r = await nidCheckPost(checkProxyUrl('brn', 'validate'), { session_id: sessionId, brn, day: dob.day, month: dob.month, year: dob.year, captcha });
-  if (r.timedOut) return { verdict: 'unverifiable', reason: 'check timed out — try again' };
-  const out = classifyBrnCheckResult({
-    httpOk: r.httpOk, status: r.status,
-    ok: r.payload && r.payload.ok,
-    code: r.payload && r.payload.code,
-    result: r.payload && r.payload.result,
-    error: r.payload && r.payload.error,
+async function guessBrnSearch(sessionId) {
+  const r = await nidCheckPost(checkProxyUrl('brn', 'search/guess'), { session_id: sessionId });
+  if (r.timedOut) return { guess: '', ocrError: 'timeout' };
+  if (!r.httpOk || !r.payload || r.payload.ok === false) return { guess: '', ocrError: 'failed' };
+  return { guess: r.payload.captcha_guess || '', ocrError: r.payload.ocr_error || '' };
+}
+async function submitBrnSearch(sessionId, brn, dob, captcha) {
+  const r = await nidCheckPost(checkProxyUrl('brn', 'search/submit'),
+    { session_id: sessionId, brn, dob: brnDobIso(dob), captcha });
+  const payload = r.payload || {};
+  if (String(payload.code || '').toLowerCase() === 'captcha_wrong'
+      && payload.session_id) {
+    return {
+      verdict: 'unverifiable', reason: 'captcha wrong', captchaWrong: true,
+      cannotDecide: true, method: 'search',
+      freshStart: { ok: true, sessionId: payload.session_id, captchaImage: payload.captcha_image || '' },
+    };
+  }
+  return brnOutcomeFromPayload(r, 'search');
+}
+async function searchBrnAuto(brn, dob) {
+  const r = await nidCheckPost(checkProxyUrl('brn', 'search'),
+    { brn, dob: brnDobIso(dob) }, 180000);
+  return brnOutcomeFromPayload(r, 'search');
+}
+function eVerifyPreconditions(record) {
+  const nameEn = String((record && record.name_en) || '').trim().replace(/\s+/g, ' ');
+  const mobile = (typeof headMobileForCheck === 'function' ? headMobileForCheck(null) : '')
+    || (typeof normalizeMobileForCheck === 'function'
+      ? normalizeMobileForCheck(record && record.mobile_number) : '');
+  if (!nameEn || !/^[A-Za-z][A-Za-z .'-]*$/.test(nameEn)) {
+    return { ok: false, reason: 'eVerify needs an English name — Search দিয়ে যাচাই হচ্ছে' };
+  }
+  if (!mobile) {
+    return { ok: false, reason: 'eVerify needs a mobile number — Search দিয়ে যাচাই হচ্ছে' };
+  }
+  return { ok: true, nameEn, mobile };
+}
+async function verifyBrnEverify(record, brn, dob) {
+  const pre = eVerifyPreconditions(record);
+  if (!pre.ok) {
+    return { verdict: 'unverifiable', reason: pre.reason, cannotDecide: true, skipped: true, method: 'everify' };
+  }
+  const r = await nidCheckPost(checkProxyUrl('brn', 'verify'),
+    { brn, dob: brnDobIso(dob), name_en: pre.nameEn, mobile: pre.mobile }, 180000);
+  return brnOutcomeFromPayload(r, 'everify');
+}
+async function runBrnMethod(method, ctx) {
+  const m = normalizeBrnMethod(method);
+  if (m === 'everify') return verifyBrnEverify(ctx.record, ctx.brn, ctx.dob);
+  if (!ctx.cardEl || !ctx.cardEl.appendChild) {
+    // Headless (mid-stream / store-only duplicate): auto endpoint,
+    // server OCR with fresh-page retry; no box to answer.
+    return searchBrnAuto(ctx.brn, ctx.dob);
+  }
+  const start = await startBrnSearch();
+  if (!start.ok) {
+    return { verdict: 'unverifiable', reason: start.reason, cannotDecide: true, method: 'search' };
+  }
+  const out = await runBrnCaptchaFlow({
+    record: ctx.record, cardEl: ctx.cardEl, start,
+    idValue: ctx.brn, dob: ctx.dob,
+    validate: submitBrnSearch,
+    guess: guessBrnSearch,
+    refresh: startBrnSearch,
+    setVerdict: setBrnVerdict,
+    placeholder: 'Captcha',
+    hintPrefix: ctx.hintPrefix || '',
+    hintText: (ctx.hintPrefix ? ctx.hintPrefix + ' ' : '')
+      + 'Captcha দেখে উত্তর লিখুন — AI পড়লে নিজে থেকে বসবে, ভুল হলে ঠিক করে Submit করুন।',
+    hintUnreadable: 'Captcha AI পড়তে পারেনি — নিজে লিখে Submit করুন।',
   });
-  // (v4.9.104) The BRN-only name check needs the BDRIS record: the
-  // portal's Bangla names, compared exactly with the AI-extracted
-  // names on the card. Attached only on a SUCCESS.
-  if (out.verdict === 'correct' && r.payload && r.payload.result) out.data = r.payload.result.data || null;
+  if (out && !out.method) out.method = 'search';
   return out;
 }
 function brnVerdictText(verdict, reason) {
@@ -20647,6 +20766,11 @@ function renderNidNamePickers(rootEl, nid, record, opts) {
   return renderIdentityNamePickers('nid', rootEl, nid, record, opts);
 }
 function solveBrnMathCaptcha(text) {
+  // (v4.9.526) HELD / UNUSED for BRN: the legacy math-captcha
+  // method was deleted from the bookmarklet; this formula/solver
+  // is preserved for possible future use and the BRN check no
+  // longer calls it. (Generic captcha-OCR reference in
+  // cleanCaptchaAnswer is outside this scope and unchanged.)
   // (v4.9.110) Count a BRN maths captcha answer automatically, in
   // both shapes BDRIS uses: "2+2=?" and bare "2+2". The server
   // solves the OCR text the same way; this one is for the manual box
@@ -20765,33 +20889,41 @@ async function checkSingleBrn(record, cardEl, opts) {
     }
   }
   const brnTask = (async () => {
-  const start = await startBrnCheck(brn, dob);
-  if (!start.ok) {
-    setBrnVerdict(cardEl, brn, 'unverifiable', start.reason, dob);
-    return { verdict: 'unverifiable', reason: start.reason };
+  // (v4.9.526) Selected method primary (Search default / eVerify),
+  // cannot-decide falls to the other method; only a decided
+  // correct/not_found ends the check. Legacy math captcha is
+  // never dispatched or a fallback. A running check keeps the
+  // method it started with.
+  const primaryMethod = brnMethod();
+  const secondaryMethod = primaryMethod === 'search' ? 'everify' : 'search';
+  const onValidated = function (rec, card, id, out) {
+    // (v4.9.366) Store-only (mid-stream synthetic / duplicate):
+    // portal names store by exact BRN+DOB; repaint applies them
+    // only on the current unique matching record. The synthetic
+    // record itself is never mutated (storeOnly returns early).
+    if (opts.storeOnly) applyBrnNameCheck(rec, null, id, out, opts);
+    else if (identityStillCurrent(rec, !!opts.isHead, id, dob)) applyBrnNameCheck(rec, card, id, out, opts);
+  };
+  let brnOut = await runBrnMethod(primaryMethod,
+    { record, cardEl, brn, dob, opts });
+  if (brnOut && !brnOut.superseded && brnOut.cannotDecide) {
+    const firstOut = brnOut;
+    const secondOut = await runBrnMethod(secondaryMethod,
+      { record, cardEl, brn, dob, opts,
+        hintPrefix: firstOut.skipped ? firstOut.reason : '' });
+    if (secondOut && secondOut.skipped) brnOut = firstOut;
+    else if (secondOut) brnOut = secondOut;
   }
-  // (v4.9.116) The BRN captcha shows the moment start returns, the
-  // guess is read in parallel, and a manual Submit validates at
-  // once (see runBrnCaptchaFlow).
-  const brnOut = await runBrnCaptchaFlow({
-    record: record, cardEl: cardEl, start: start, idValue: brn, dob: dob,
-    validate: validateBrnCheck,
-    setVerdict: setBrnVerdict,
-    onValidated: function (rec, card, id, out) {
-      // (v4.9.366) Store-only (mid-stream synthetic / duplicate):
-      // portal names store by exact BRN+DOB; repaint applies them
-      // only on the current unique matching record. The synthetic
-      // record itself is never mutated (storeOnly returns early).
-      if (opts.storeOnly) applyBrnNameCheck(rec, null, id, out, opts);
-      else if (identityStillCurrent(rec, !!opts.isHead, id, dob)) applyBrnNameCheck(rec, card, id, out, opts);
-    },
-    solveAnswer: solveBrnMathCaptcha,
-    placeholder: 'Answer or 2+2',
-    inputTitle: 'Type the answer — or the question itself, like 2+2, and the panel counts it',
-    hintText: 'Type the answer, or the question itself (2+2) and it counts the answer, then tap Submit.',
-    hintNoToken: 'Couldn\'t read this captcha automatically (no OCR token set on this device) — type the answer, or the question itself (2+2) and it counts the answer, then tap Submit.',
-    hintUnreadable: 'Couldn\'t read this captcha automatically — type the answer, or the question itself (2+2) and it counts the answer, then tap Submit.',
-  });
+  if (brnOut && brnOut.superseded) return brnOut;
+  if (!cardEl && brnOut && brnOut.cannotDecide) {
+    // Headless cannot-decide defers (v4.9.128/v4.9.366): no stored
+    // unverifiable verdict, the landing/card run decides visibly.
+    return Object.assign({}, brnOut, { deferred: true });
+  }
+  setBrnVerdict(cardEl, brn, brnOut.verdict, brnOut.reason, dob);
+  if (brnOut.verdict === 'correct' || brnOut.verdict === 'not_found') {
+    onValidated(record, cardEl, brn, brnOut);
+  }
   // (v4.9.136) Completed fresh identity check (see the NID side).
   if (brnOut && (brnOut.verdict === 'correct' || brnOut.verdict === 'mismatch' || brnOut.verdict === 'not_found')
     && typeof deviceRecordEvent === 'function') {

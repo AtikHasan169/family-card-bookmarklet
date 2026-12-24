@@ -2836,6 +2836,11 @@
           <div class="field-label"><span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lbl-ic"><circle cx="12" cy="12" r="10"></circle><line x1="2" y1="12" x2="22" y2="12"></line><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"></path></svg>NID/BRN যাচাই — Proxy Address</span></div>
           <input id="checkProxyInput" aria-label="NID BRN check proxy address" type="text" placeholder="https://your-gateway.example" autocomplete="off" spellcheck="false" title="Address of the server that answers /api/nid/* and /api/brn/* — paste your gateway deployment address. Leave empty to use the same-site proxy (dummy only).">
           <div style="font-size:11px; color:var(--muted); margin-top:4px;">Empty = same-site proxy (dummy only). On the live site, paste your gateway address above so the Check buttons appear.</div>
+          <div class="field-label" style="margin-top:8px;"><span>BRN যাচাই পদ্ধতি</span></div>
+          <select id="brnMethodSelect" aria-label="BRN যাচাই পদ্ধতি" style="width: 100%; padding: 5px;">
+            <option value="search">Search — BRN + জন্ম তারিখ, captcha দেখা যাবে</option>
+            <option value="everify">eVerify — ইংরেজি নাম + মোবাইল লাগবে, captcha নেই</option>
+          </select>
         </div>
 
         <div class="settings-divider">
@@ -3144,7 +3149,7 @@
   <script>
     (function () {
       var raw = new URLSearchParams(window.location.search).get('v') || '';
-      var v = /^[A-Za-z0-9._-]{1,32}$/.test(raw) ? raw : '4.9.525';
+      var v = /^[A-Za-z0-9._-]{1,32}$/.test(raw) ? raw : '4.9.526';
       var loadPanel461 = function () {
         var sc = document.createElement('script');
         sc.src = 'sidepanel.js?v=' + encodeURIComponent(v);
