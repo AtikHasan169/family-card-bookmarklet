@@ -1050,7 +1050,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.526-live';
+const CURRENT_VERSION_TAG = 'v4.9.527-live';
 // (v4.9.243) Cross-Chrome-tab panel data (bookmarklet session
 // publish/seed); injector requirement unchanged from v4.9.242.
 // (v4.9.248) The panel requires injector v125. The bookmarklet
@@ -1059,7 +1059,7 @@ const CURRENT_VERSION_TAG = 'v4.9.526-live';
 // after an update — even when a bfcache/SPA restore resurrects
 // the old closure. The banner shows only while the replacement
 // is still loading.
-const EXPECTED_INJECTOR_VERSION = 'v381';
+const EXPECTED_INJECTOR_VERSION = 'v382';
 
 
 let injectorVersionKnown = '';
@@ -36700,9 +36700,19 @@ async function runExtraction() {
     const onStreamProgress = (received) => {
       if (extractGen !== familyGeneration) return;
       setStatus(`Extracting with ${model}... receiving answer — ${received.length} chars`, 'loading');
-      // (v490 §1) No mid-stream NID/BRN/benefit checks (no
-      // unprompted captcha boxes): identity checks run once on
-      // extraction landing, or manually via সব যাচাই / card.
+      // (v4.9.527) Previous mid-stream start restored (Atik
+      // approved 2026-12-27; v490 had stopped it): as soon as a
+      // complete ID + DOB arrives, its NID/BRN check starts
+      // headless (storeOnly; Search uses the auto endpoint, no
+      // unprompted captcha box mid-stream). Head NID only, BRN
+      // head never; toggle/year gate inside startMidstreamCheck;
+      // landing batches skip in-flight/verdicted, cover missed.
+      for (const cand of scanStreamedMembers(received)) {
+        // The head object candidate (NID only) is checked; a
+        // duplicate Head/Self row inside family_members is skipped.
+        if (!cand.isHead && (String(cand.relation || '') === 'Head/Self' || cand.relationId === 260)) continue;
+        void startMidstreamCheck(cand, midstreamStarted);
+      }
     };
 
     if (provider === 'custom_fast' || provider === 'custom') {
