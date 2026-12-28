@@ -1050,7 +1050,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.528-live';
+const CURRENT_VERSION_TAG = 'v4.9.529-live';
 // (v4.9.243) Cross-Chrome-tab panel data (bookmarklet session
 // publish/seed); injector requirement unchanged from v4.9.242.
 // (v4.9.248) The panel requires injector v125. The bookmarklet
@@ -1059,7 +1059,7 @@ const CURRENT_VERSION_TAG = 'v4.9.528-live';
 // after an update — even when a bfcache/SPA restore resurrects
 // the old closure. The banner shows only while the replacement
 // is still loading.
-const EXPECTED_INJECTOR_VERSION = 'v383';
+const EXPECTED_INJECTOR_VERSION = 'v384';
 
 
 let injectorVersionKnown = '';
@@ -13761,9 +13761,11 @@ function initApp() {
         ? fcNirikkhaWrongFindings490(audit) : [];
     } catch (_) { return []; }
   }
-  // (v4.9.520) Popup when wrong: below 100 OR any wrong
-  // finding. Advisory সতর্কতা can keep score 100 and still
-  // must popup; clean means 100 AND zero wrong findings.
+  // (v4.9.529) Show popup also continue: any wrong finding
+  // (advisory সতর্কতা at 100, below-100, or ত্রুটি) opens the
+  // popup, but Full Auto-Fill is never gated on it — the
+  // before-autofill check is scheduled fire-and-forget and
+  // fill proceeds behind the dismissible popup.
   function fcAuditNeedsPopup520(detail) {
     const audit = detail && detail.audit;
     if (!audit) return false;
@@ -14299,10 +14301,9 @@ function initApp() {
       body.appendChild(nc);
     }
 
-    // (v4.9.520) Press/finish wrong opens the glass popup,
-    // including advisory wrong at score 100. Clean 100 is
-    // summary only. Manual tap always opens popup, even
-    // clean 100. Landing/complete stays silent/minimised.
+    // (v4.9.529) Press/finish any wrong finding opens popup
+    // (advisory 100 included); Full continues behind it,
+    // popup dismissible. Manual tap always opens popup.
     const needsPopup520 = fcAuditNeedsPopup520(detail);
     const openBelow100516 = !!(o.auto && o.visible516
       && needsPopup520);
