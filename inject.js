@@ -257,7 +257,7 @@
   // direct GET /captcha + one immediate form capture (first valid
   // wins; direct verify even on form page, programme-empty cannot
   // block captcha), captcha Refresh/Ask Again, popup Stop route.
-  const FC_INJECT_ACTUAL_VERSION = 'v383';
+  const FC_INJECT_ACTUAL_VERSION = 'v384';
   // (v130) Transition shim: this file is always fetched fresh
   // (cache-busted), while bookmarklet.js/sidepanel.js can be a
   // cached older pair whose exact-equality gate expects its own
@@ -20822,6 +20822,26 @@
       const scopePersonal428 = scopeIs428('personal', 'personal_info', 'verification');
       const scopeAddress428 = scopeIs428('address');
       const scopeBank428 = scopeIs428('bank', 'bank_mfs_info');
+      // (v4.9.529) Photo-early-parallel: normal fill starts
+      // photo prepare+upload in background now (it waits for
+      // live identity to land, then uploads while remaining
+      // sections fill); photo stage joins it. Halnagad inner
+      // tabs prepare only — staging writes stay image-tab.
+      // Pre-Verify (dataOnly), Request model-only, scoped
+      // non-photo Tab, and outer halnagad never start early.
+      try {
+        if (fcHalForm && seqOpts.inner
+            && fcNormalizeHalnagadTabKey(seqOpts.tabKey) !== 'image') {
+          fcPreparePhotoEarly529(payload, vmHead, allVms);
+        } else if (!fcHalForm && !seqOpts.dataOnly426
+            && !seqOpts.requestModelOnly
+            && !(scoped428
+              && !['photos', 'media', 'image'].includes(tabScope428))) {
+          fcStartPhotoEarly529(payload, vmHead, allVms, {
+            stopToken: seqOpts.stopToken,
+            stopCheck: () => fcSeqStopped(seqOpts) });
+        }
+      } catch (_) {}
       const seqStoppedDetail = (message) => ({
         version: FC_INJECT_VERSION, success: false, stopped: true,
         consent: 'manual', consentMissing: [],
@@ -22351,7 +22371,12 @@
         photoResults = { attempted: 0, uploaded: 0, skipped: 0, failed: [], slots: [], deferred: true,
           note: 'Request mode: photos upload by request after module save starts.' };
       } else {
-        try { photoResults = await uploadPulledPhotos(payload, vmHead, allVms); } catch (_) { photoResults = null; }
+        // (v4.9.529) Join early background upload; failed/
+        // deferred slots retry once bounded here, landed
+        // hash/slot never re-uploads (exact-once ledger).
+        try { photoResults = await fcJoinPhotoEarly529(payload, vmHead, allVms, {
+          stopToken: seqOpts.stopToken,
+          stopCheck: () => fcSeqStopped(seqOpts) }); } catch (_) { photoResults = null; }
       }
       const photoNote = autofillPhotoNote(photoResults);
 
@@ -24615,6 +24640,11 @@ candidates.sort((a, b) => a.rank - b.rank);
     const expectedId = fcPayloadHeadId(payload);
     const expectedDob = fcNormalizeDobIso((payload.head || {}).dob
       || (payload.head || {}).date_of_birth || '');
+    // (v4.9.529) Halnagad photo-early: prepare (fetch+
+    // normalize+hash) in background from sequence start;
+    // staging writes still only on image tab, reusing Files.
+    try { fcPreparePhotoEarly529(payload, nodes0.vmHead, nodes0.allVms); }
+    catch (_) {}
     const doneTabs = [];
     let requestFinalizeBody = null;
     let lastDetail = null, stopTab = '', stopReason = '';
@@ -27059,11 +27089,12 @@ candidates.sort((a, b) => a.rank - b.rank);
     // not on the media/head VMs the photo path scans.
     payload._fcAllowDraftCreate = true;
     // (v4.9.481) Photo readiness must not block non-photo
-    // sections: Personal..External fill first, photos upload
-    // last inside runAutofill (pending retry is the backstop
+    // sections: Personal..External fill, photos prepare+
+    // upload early in background (v4.9.529), joined at
+    // photo stage (pending retry is the backstop
     // when the media VM/token is not ready yet).
     try { seqStatusPill('Verify done — full Auto-Fill '
-      + 'starting (photos last)…'); } catch (_) {}
+      + 'starting (photos early in background)…'); } catch (_) {}
     let detail = null;
     if (!payload._fcRequestMode
         && fcAutofillMode428(payload) === 'tab') {
@@ -48810,6 +48841,7 @@ candidates.sort((a, b) => a.rank - b.rank);
       // Submit: completeness first, photo uploads, ONE
       // module=all, read-back, consent in all, finalize.
       const submitUploadOnly = !payload._fcRequestTest;
+      let fcReqPhotoEarly529 = null; // (v4.9.529) early photo job
       // (v202) Gather outcomes: failures/missing collect here;
       // independent modules/photos/read-back/completeness all run.
       const gatherFailures = [];
@@ -48971,6 +49003,19 @@ candidates.sort((a, b) => a.rank - b.rank);
           }
           try { fcReqApplySameAsPermanent(owner, payload); } catch (_) {}
         }
+        // (v4.9.529) Photo-early-parallel (Request Draft):
+        // photo upload runs beside module saves; photo stage
+        // joins it, then filtered upload retries only failed
+        // slots (exact-once ledger skips landed hash/slot).
+        // Submit upload-only already uploads photos first.
+        if (!submitUploadOnly && draftId) {
+          try {
+            fcReqPhotoEarly529 = fcStartPhotoEarly529(
+              { ...payload, _fcAllowDraftCreate: true },
+              nodes.vmHead || owner, nodes.allVms || [owner],
+              { draftId });
+          } catch (_) { fcReqPhotoEarly529 = null; }
+        }
         const outcomes = fcReqVisualEnabled()
           ? await (async () => {
               const out = [];
@@ -48988,7 +49033,8 @@ candidates.sort((a, b) => a.rank - b.rank);
           }
         }
       }
-      // Atik order: other data first, photos last. Submit:
+      // (v4.9.529) Photos started early beside modules;
+      // stage joins + retries failed. Submit:
       // completeness already passed, photos upload first here.
       const missingPhotoDetails = fcReqPhotoMissingDetails(payload, proof);
       const missingPhotoSlots = missingPhotoDetails.map((x) => x.slot);
@@ -49071,6 +49117,10 @@ candidates.sort((a, b) => a.rank - b.rank);
             return !landedSlots.includes(slot)
               && !missingPhotoSlots.includes(slot);
           }) };
+        if (fcReqPhotoEarly529 && fcReqPhotoEarly529.promise) {
+          try { await fcReqPhotoEarly529.promise; } catch (_) {}
+          fcPhotoEarly529.delete(fcReqPhotoEarly529.key);
+        }
         photoResults = uploadPayload.images && uploadPayload.images.length
           ? await uploadPulledPhotos({ ...uploadPayload, _fcAllowDraftCreate: true },
               nodesNow.vmHead || owner, nodesNow.allVms || [owner],
@@ -52785,6 +52835,159 @@ candidates.sort((a, b) => a.rank - b.rank);
     try { if (timer && typeof timer.unref === 'function') timer.unref(); } catch (_) {}
     try { if (typeof registerWatchTimer === 'function') registerWatchTimer(timer); } catch (_) {}
   }
+
+  // (v4.9.529) Photo-early-parallel: prepare+upload starts in
+  // background during fill (after identity can land), photo
+  // stage joins it. Owner-bound by head NID+DOB + slot
+  // fingerprint; different head cancels/discards in-flight;
+  // exact-once ledger + queue coalesce prevent duplicate
+  // upload same hash/slot; failed early run retries once
+  // bounded at the photo stage. Consent still evaluates only
+  // after the joined photo proof.
+  const fcPhotoEarly529 = new Map();
+  const fcPhotoPrepared529 = new Map();
+  function fcPhotoEarlyKey529(payload) {
+    const headId = fcPayloadHeadId(payload);
+    const headDob = fcNormalizeDobIso(payload && payload.head
+      && (payload.head.dob || payload.head.date_of_birth) || '');
+    const images = payload && Array.isArray(payload.images)
+      ? payload.images : [];
+    if (!headId || !headDob || !images.length) return '';
+    return headId + '|' + headDob + '|' + images.map((im) =>
+      (im && im.slot) + ':' + photoFingerprint(im)).join('|');
+  }
+  function fcPhotoEarlyClearOther529(keepKey) {
+    for (const [k, rec] of [...fcPhotoEarly529]) {
+      if (k !== keepKey) { rec.cancelled = true; fcPhotoEarly529.delete(k); }
+    }
+    for (const k of [...fcPhotoPrepared529.keys()]) {
+      if (!k.startsWith(String(keepKey).split('|').slice(0, 2).join('|') + '|')) {
+        fcPhotoPrepared529.delete(k);
+      }
+    }
+  }
+  function fcStartPhotoEarly529(payload, vmHead, allVms, opts) {
+    const o = opts || {};
+    const key = fcPhotoEarlyKey529(payload);
+    if (!key) return null;
+    fcPhotoEarlyClearOther529(key);
+    const existing = fcPhotoEarly529.get(key);
+    if (existing && !existing.cancelled) return existing;
+    const headId = fcPayloadHeadId(payload);
+    const headDob = fcNormalizeDobIso(payload.head.dob
+      || payload.head.date_of_birth || '');
+    const rec = { key, headId, headDob, cancelled: false,
+      startedAt: Date.now(), promise: null };
+    const stopped529 = () => rec.cancelled
+      || (typeof fcAutofillStopped494 === 'function'
+        && fcAutofillStopped494())
+      || (typeof o.stopCheck === 'function' && o.stopCheck());
+    rec.promise = (async () => {
+      // Wait (bounded) for live identity to land during
+      // Personal fill; blank waits, mismatch discards exact.
+      const deadline529 = Date.now()
+        + (Number(o.waitMs) > 0 ? Number(o.waitMs) : 90000);
+      for (;;) {
+        if (stopped529()) {
+          return { attempted: 0, uploaded: 0, staged: 0, linked: 0,
+            skipped: 0, failed: [], slots: [], stopped: true,
+            deferred: true, early529: true,
+            note: 'Photo early upload stopped by user.' };
+        }
+        let live = null;
+        try {
+          const nodes = getVueNodes();
+          live = fcLiveIdentityState(nodes.allVms, headId, headDob);
+          if (live && live.matched) {
+            return await uploadPulledPhotos(payload,
+              nodes.vmHead || vmHead,
+              nodes.allVms && nodes.allVms.length ? nodes.allVms : allVms,
+              { ...o, stopCheck: stopped529, early529: true });
+          }
+        } catch (_) {}
+        if (live && live.status && live.status !== 'blank') {
+          return { attempted: 0, uploaded: 0, staged: 0, linked: 0,
+            skipped: 0, failed: [], slots: [], deferred: true,
+            early529: true, identityMismatch529: true,
+            note: 'Photo early upload discarded — live identity '
+              + 'is a different head.' };
+        }
+        if (Date.now() >= deadline529) {
+          return { attempted: 0, uploaded: 0, staged: 0, linked: 0,
+            skipped: 0, failed: [], slots: [], deferred: true,
+            early529: true,
+            note: 'Photo early upload waiting for live identity.' };
+        }
+        await new Promise((r) => setTimeout(r, 200));
+      }
+    })();
+    rec.promise.catch(() => {});
+    fcPhotoEarly529.set(key, rec);
+    return rec;
+  }
+  async function fcJoinPhotoEarly529(payload, vmHead, allVms, opts) {
+    const o = opts || {};
+    const key = fcPhotoEarlyKey529(payload);
+    const rec = key ? fcPhotoEarly529.get(key) : null;
+    if (!rec) return uploadPulledPhotos(payload, vmHead, allVms, o);
+    let result = null;
+    try { result = await rec.promise; } catch (_) { result = null; }
+    if (fcPhotoEarly529.get(key) === rec) fcPhotoEarly529.delete(key);
+    if (rec.cancelled || (result && result.identityMismatch529)) {
+      // Different head: discard, never retry into this form.
+      return result || { attempted: 0, uploaded: 0, failed: [],
+        slots: [], deferred: true,
+        note: 'Photo early upload discarded — different head.' };
+    }
+    const needsRetry529 = !result || result.deferred
+      || (Array.isArray(result.failed) && result.failed.length > 0);
+    if (needsRetry529 && !(result && result.stopped)
+        && !(result && result.gateFailed515)) {
+      // One bounded retry at photo stage on fresh VMs;
+      // exact-once ledger skips landed hash/slot, so only
+      // failed/deferred slots upload again.
+      const fresh = (() => { try { return getVueNodes(); }
+        catch (_) { return {}; } })();
+      return uploadPulledPhotos(payload,
+        fresh.vmHead || vmHead,
+        fresh.allVms && fresh.allVms.length ? fresh.allVms : allVms, o);
+    }
+    return result;
+  }
+  function fcPreparePhotoEarly529(payload, vmHead, allVms) {
+    // Halnagad: staging writes only on image tab, so early
+    // work is prepare-only (fetch+normalize+hash) cached by
+    // owner+slot+fingerprint; image tab reuses the File.
+    const key = fcPhotoEarlyKey529(payload);
+    if (!key) return null;
+    fcPhotoEarlyClearOther529(key);
+    const owner529 = key.split('|').slice(0, 2).join('|');
+    const jobs = (payload.images || []).filter((im) => im && im.slot)
+      .map(async (im) => {
+        const ck = owner529 + '|' + im.slot + ':'
+          + photoFingerprint(im);
+        if (fcPhotoPrepared529.has(ck)) return fcPhotoPrepared529.get(ck);
+        const job = (async () => {
+          try {
+            const mediaVm = findUploadMediaVm(vmHead, allVms);
+            const file = await pulledPhotoToFile(mediaVm,
+              im.dataUrl, im.slot, { timeoutMs: 45000,
+                onByteHash: (hash) => { if (hash) im.byteHash = hash; } });
+            return file;
+          } catch (_) { return null; }
+        })();
+        fcPhotoPrepared529.set(ck, job);
+        const file = await job;
+        if (!file && fcPhotoPrepared529.get(ck) === job) {
+          fcPhotoPrepared529.delete(ck);
+        }
+        return file;
+      });
+    const all = Promise.all(jobs);
+    all.catch(() => {});
+    return all;
+  }
+
   function uploadPulledPhotos(payload, vmHead, allVms, opts) {
     // (v4.9.518) Empty photo list never waits the save gate.
     if (!payload || !Array.isArray(payload.images)
@@ -54153,7 +54356,14 @@ candidates.sort((a, b) => a.rank - b.rank);
           } catch (_) {}
         }
         try {
-          const file = await pulledPhotoToFile(mediaVm, im.dataUrl, field,
+          // (v4.9.529) Reuse early-prepared File (halnagad
+          // prepare during earlier tabs) when owner+slot+hash
+          // match; otherwise prepare now exactly as before.
+          const prepared529 = fcPhotoPrepared529.get(
+            photoHeadId + '|' + photoHeadDob + '|' + field + ':'
+            + photoFingerprint(im));
+          const file = (prepared529 && await prepared529)
+            || await pulledPhotoToFile(mediaVm, im.dataUrl, field,
             { ...photoOpOpts(), vms: [mediaVm, vmHead, ...(allVms || [])],
               onByteHash: (hash) => { if (hash) im.byteHash = hash; } });
           attemptFile = file;
