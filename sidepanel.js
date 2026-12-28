@@ -1050,7 +1050,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.527-live';
+const CURRENT_VERSION_TAG = 'v4.9.528-live';
 // (v4.9.243) Cross-Chrome-tab panel data (bookmarklet session
 // publish/seed); injector requirement unchanged from v4.9.242.
 // (v4.9.248) The panel requires injector v125. The bookmarklet
@@ -1059,7 +1059,7 @@ const CURRENT_VERSION_TAG = 'v4.9.527-live';
 // after an update — even when a bfcache/SPA restore resurrects
 // the old closure. The banner shows only while the replacement
 // is still loading.
-const EXPECTED_INJECTOR_VERSION = 'v382';
+const EXPECTED_INJECTOR_VERSION = 'v383';
 
 
 let injectorVersionKnown = '';
@@ -14676,7 +14676,7 @@ function initApp() {
   // off hides the button and stops the auto-check. Remembered across
   // sessions.
   const nidCheckToggleBtn = $('nidCheckToggleBtn');
-  const paintNidCheckBtn = () => { if (nidCheckToggleBtn) { nidCheckToggleBtn.textContent = nidCheckEnabled ? 'NID/BRN যাচাই: On' : 'NID/BRN যাচাই: Off'; nidCheckToggleBtn.setAttribute('aria-pressed', nidCheckEnabled ? 'true' : 'false'); } };
+  const paintNidCheckBtn = () => { if (nidCheckToggleBtn) { nidCheckToggleBtn.textContent = nidCheckEnabled ? 'NID/BRN + Benefit যাচাই: On' : 'NID/BRN + Benefit যাচাই: Off'; nidCheckToggleBtn.setAttribute('aria-pressed', nidCheckEnabled ? 'true' : 'false'); } };
   paintNidCheckBtn();
   if (typeof wireRequestResultCard === 'function') wireRequestResultCard();
   paintRequestMode();
@@ -14698,7 +14698,7 @@ function initApp() {
     paintNidCheckBtn();
     if (typeof paintUniversalCheckBtn === 'function') paintUniversalCheckBtn();
     if (state.lastExtracted) renderExtractedCards(state.lastExtracted);
-    setStatus(nidCheckEnabled ? 'NID/BRN check on — extracted NIDs and BRNs are checked automatically; Check NID / Check BRN sits beside প্রধান করুন.' : 'NID/BRN check off — nothing is checked.', 'ok');
+    setStatus(nidCheckEnabled ? 'NID/BRN + Benefit check on — head and members are checked automatically; Check NID / Check BRN sits beside প্রধান করুন.' : 'NID/BRN + Benefit check off — nothing is checked (benefit auto-check is governed by this toggle).', 'ok');
     if (nidCheckEnabled && state.lastExtracted) {
       // Toggle-on reruns the batches (v4.9.177): bump the landing so
       // the once-per-landing guards pass; decided verdicts still skip.
@@ -16098,6 +16098,11 @@ function handleIncomingMessages(e) {
         pruneIdentityStateToFamily(state.lastExtracted);
       }
       runMobileBatchCheck(state.lastExtracted);
+      // (v4.9.528) Pull runs the benefit batch too (head +
+      // members); fresh stored verdicts are reused, no refetch.
+      if (typeof runBenefitBatchCheck === 'function') {
+        runBenefitBatchCheck(state.lastExtracted);
+      }
       if (typeof window.__fcScheduleHelperAutoCheck443 === 'function') {
         window.__fcScheduleHelperAutoCheck443('landing');
       }
@@ -19248,7 +19253,7 @@ function paintBenefitNote(cardEl, rec, result, opts) {
     syncBenefitCardDom(cardEl, rec);
     return;
   }
-  if (verdict === 'checking' || (manual && (verdict === 'none' || verdict === 'application' || verdict === 'unverifiable'))) {
+  if (verdict === 'checking' || verdict === 'none' || verdict === 'application' || verdict === 'unverifiable') { // (v4.9.528) auto verdicts visible too
     if (!el) {
       el = document.createElement('div');
       el.dataset.benefitNote = '1';
@@ -19370,7 +19375,7 @@ async function checkSingleBenefit(record, cardEl, opts) {
   const dob = chk.ok && chk.value ? parseNidDob(record.dob) : null;
   if (!chk.ok || !chk.value || !dob) {
     const out = { verdict: 'unverifiable', errorKind: 'validation', reason: (chk && chk.warning) || 'valid NID/BRN and DOB required' };
-    if (manual) paintBenefitNote(cardEl, record, out, opts);
+    paintBenefitNote(cardEl, record, out, opts);
     return out;
   }
   const verificationType = String(record.doc_type || '').toUpperCase().trim() === 'BRN' ? 2 : 1;
@@ -19449,7 +19454,7 @@ async function checkSingleBenefit(record, cardEl, opts) {
       return neg.out;
     }
   }
-  if (manual) paintBenefitNote(cardEl, record, { verdict: 'checking' }, opts);
+  paintBenefitNote(cardEl, record, { verdict: 'checking' }, opts); // (v4.9.528) visible auto checking
   const flightKey414 = key + (opts.isHead ? '|head' : '|member');
   if (benefitCheckInFlight.has(flightKey414)) {
     const entry = benefitCheckInFlight.get(flightKey414);
@@ -19484,10 +19489,12 @@ async function runBenefitBatchCheck(data, findCard, opts) {
   if (typeof nidCheckEnabled === 'undefined' || !nidCheckEnabled) return [];
   const people = [];
   if (data && data.head) people.push({ record: data.head, isHead: true, idx: -1 });
-  // (v490 §1) Member benefit is manual-only (সব যাচাই / card);
-  // auto landing checks the head only. Head safety at
-  // Auto-Fill (missing/stale/unverified recheck) is unchanged.
-  if (opts && opts.manual && data && Array.isArray(data.family_members)) data.family_members.forEach((m, i) => people.push({ record: m, isHead: false, idx: i }));
+  // (v4.9.528) Head + members auto-check (member auto restored;
+  // v490 manual-only removed). Toggle-governed: checker off
+  // returns [] above and the toggle label names Benefit.
+  // Fresh stored verdicts / in-flight joins / negative cache
+  // inside checkSingleBenefit prevent duplicate previews.
+  if (data && Array.isArray(data.family_members)) data.family_members.forEach((m, i) => people.push({ record: m, isHead: false, idx: i }));
   // (v4.9.239) Duplicate same-ID records check once; the verdict
   // then settles on every duplicate through the sanitize gate,
   // so a duplicate can never grow its own card list.
@@ -27129,8 +27136,8 @@ function compressBase64ToLimit(b64, maxBytes) {
       qualityPass();
       let rounds = 0;
       while (base64ByteLength(out) > maxBytes && rounds < 4) {
-        w = Math.max(90, Math.round(0.85 * w));
-        h = Math.max(100, Math.round(0.85 * h));
+        w = Math.max(Math.min(90, w), Math.round(0.85 * w));
+        h = Math.max(Math.min(100, h), Math.round(0.85 * h));
         q = 0.85;
         out = draw(w, h, q);
         qualityPass();
@@ -27176,8 +27183,7 @@ function setPulledPhoto(slot, b64, source, opts523) {
   const list = state.pulledImages;
   const existing = list.find((im) => im && im.slot === slot);
   const o523 = opts523 || {};
-  const mime523 = (o523.mime === 'image/png' || o523.mime === 'image/jpeg')
-    ? o523.mime : 'image/jpeg';
+  const mime523 = 'image/jpeg'; // (v4.9.528) JPEG every slot
   const entry = stampPhotoEntry({
     slot,
     name: def.name,
@@ -29692,11 +29698,12 @@ function slotCropCanvas523() {
   ctx.drawImage(rawImage, -rawImage.width / 2, -rawImage.height / 2);
   return { canvas: out, slot, w: size.w, h: size.h };
 }
-// Encode the rendered slot canvas ONCE at website handling:
-// Signature PNG first (website accepts PNG; no forced JPEG),
-// otherwise JPEG quality 0.85. Only an oversize result lowers
-// quality/dimensions, always re-encoding from the same canvas
-// pixels — never from an already-encoded JPEG generation.
+// Encode the rendered slot canvas ONCE at website handling
+// (v4.9.528): JPEG every slot, Signature included — no PNG.
+// Exact slot dimensions, white composite (slotCropCanvas523),
+// quality 0.85, -0.07 steps to 0.35, x0.85 shrink max 4
+// rounds, cap 204800. Always from the same canvas pixels —
+// never from an already-encoded JPEG generation.
 function slotCropResult523() {
   const rendered = slotCropCanvas523();
   if (!rendered) return null;
@@ -29708,20 +29715,19 @@ function slotCropResult523() {
     return { b64, mime, w: cv.width, h: cv.height,
       bytes: base64ByteLength(b64) };
   };
-  if (rendered.slot === 'signature') {
-    const png = encode(rendered.canvas, 'image/png');
-    if (png.b64 && png.bytes <= limit) return png;
-  }
   let cv = rendered.canvas;
-  for (let round = 0; round < 5; round++) {
+  for (let round = 0; round <= 4; round++) {
     for (let q = FC_PHOTO_JPEG_QUALITY523; q >= 0.35; q -= 0.07) {
       const out = encode(cv, 'image/jpeg',
         Math.round(q * 100) / 100);
       if (out.b64 && out.bytes <= limit) return out;
     }
+    if (round === 4) break;
     const smaller = document.createElement('canvas');
-    smaller.width = Math.max(1, Math.round(cv.width * 0.85));
-    smaller.height = Math.max(1, Math.round(cv.height * 0.85));
+    smaller.width = Math.max(Math.min(90, cv.width),
+      Math.round(cv.width * 0.85));
+    smaller.height = Math.max(Math.min(100, cv.height),
+      Math.round(cv.height * 0.85));
     const cx = smaller.getContext('2d');
     cx.fillStyle = '#ffffff';
     cx.fillRect(0, 0, smaller.width, smaller.height);
@@ -42354,7 +42360,16 @@ function sendAutofillPayload(opts) {
   // Verify + auto-Yes the sequential halnagad fill pushes data.
   if (!opts?._benefitSettled && !(opts && opts._gate513)
       && state.lastExtracted) {
-    const unverifiedPeople = [
+    const checkerOnU0 = typeof nidCheckEnabled !== 'undefined'
+      && !!nidCheckEnabled
+      && typeof checkSingleBenefit === 'function';
+    // (v4.9.528) Absence of fresh verdict triggers the recheck
+    // (hand-edit/Pull/manual/invalid-then-fixed), not only the
+    // unverified flag. Checker off keeps flag-only advisory.
+    const unverifiedPeople = checkerOnU0
+      && typeof fcBenefitPeopleNeedingCheck528 === 'function'
+      ? fcBenefitPeopleNeedingCheck528(state.lastExtracted)
+      : [
       ...(state.lastExtracted.head
         && state.lastExtracted.head.benefit_unverified === true
         ? [{ record: state.lastExtracted.head, isHead: true }] : []),
@@ -42362,9 +42377,7 @@ function sendAutofillPayload(opts) {
         .filter((m) => m && m.benefit_unverified === true)
         .map((m) => ({ record: m, isHead: false })))];
     if (unverifiedPeople.length) {
-      const checkerOnU = typeof nidCheckEnabled !== 'undefined'
-        && !!nidCheckEnabled
-        && typeof checkSingleBenefit === 'function';
+      const checkerOnU = checkerOnU0;
       if (!checkerOnU) {
         // (v4.9.458) Benefit block not needed: unverified
         // benefit never blocks Auto-Fill/Request. Partial
@@ -42373,7 +42386,7 @@ function sendAutofillPayload(opts) {
         setStatus('Benefit unverified for ' + unverifiedPeople.length
           + ' person(s) — continuing partial; website Verify popup decides.', 'idle');
       } else {
-      setStatus('Rechecking unverified benefit before Auto-Fill…', 'idle');
+      setStatus('Checking benefit (head + members) before Auto-Fill…', 'idle');
       const boundKeyU = fcHeadIdentityKey(state.lastExtracted);
       const boundGenU = familyGeneration;
       Promise.all(unverifiedPeople.map((p) =>
@@ -42427,7 +42440,7 @@ function sendAutofillPayload(opts) {
       && typeof benefitCheckInFlight !== 'undefined' && benefitCheckInFlight) {
     const bkey = (typeof benefitCheckKeyForHead === 'function')
       ? benefitCheckKeyForHead(state.lastExtracted) : '';
-    const entry = bkey ? benefitCheckInFlight.get(bkey) : null;
+    const entry = bkey ? benefitCheckInFlight.get(bkey + '|head') : null; // (v4.9.528) flight keys carry |head/|member
     if (entry && entry.promise) {
       setStatus('Checking head benefit before Auto-Fill…', 'idle');
       const boundHeadKey = fcHeadIdentityKey(state.lastExtracted);
@@ -43096,41 +43109,77 @@ async function fcGeminiGateCheck515(gate) {
 // device/offline/checker/benefit checks as before, started in
 // parallel and enforced by injector gate release/failure
 // before full fill, first save, MongoDB save or submit.
+// (v4.9.528) People needing a benefit check by ABSENCE of a
+// fresh stored verdict (head + members), not by the
+// benefit_unverified flag alone. This closes hand-edit, Pull,
+// manual New Form / add-member, and invalid-then-fixed DOB:
+// a valid identity with no fresh verdict is checked at the
+// Auto-Fill gate. Fresh verdicts are reused (no refetch);
+// invalid identities cannot be benefit-checked and are left
+// to the identity gates. Duplicate ID+DOB checks once.
+function fcBenefitPeopleNeedingCheck528(data) {
+  const people = [];
+  if (!data || !data.head) return people;
+  const all = [{ record: data.head, isHead: true, idx: -1 },
+    ...((data.family_members || [])
+      .map((m, i) => ({ record: m, isHead: false, idx: i })))];
+  const seen = new Set();
+  for (const person of all) {
+    const rec = person.record;
+    if (!rec) continue;
+    let chk = null;
+    try {
+      chk = checkIdNumber(identityRecordId(rec, person.isHead),
+        rec.dob, rec.doc_type);
+    } catch (_) { chk = null; }
+    const dob = chk && chk.ok && chk.value
+      ? parseNidDob(rec.dob) : null;
+    if (!chk || !chk.ok || !chk.value || !dob) continue;
+    const type = String(rec.doc_type || '').toUpperCase().trim()
+      === 'BRN' ? 2 : 1;
+    const key = type + '|' + chk.value + '|'
+      + normalizeVerdictDob(dob);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const stored = (typeof storedBenefitVerdictFor === 'function')
+      ? storedBenefitVerdictFor(rec) : null;
+    const fresh = !!(stored && stored.verdict
+      && stored.verdict !== 'unverifiable'
+      && !(stored.memberEvidenceOnly && person.isHead)
+      && typeof isFreshAt === 'function'
+      && isFreshAt(stored.at, 1800000));
+    if (!fresh || rec.benefit_unverified === true) {
+      people.push(person);
+    }
+  }
+  return people;
+}
 async function fcBenefitGate513(gate) {
   const out = { known: null, stillUnverified: 0,
-    verdict: '', program: '', at: 0 };
+    verdict: '', program: '', at: 0, benefitChecked528: 0 };
   try {
     if (!state.lastExtracted || !state.lastExtracted.head) return out;
     const checkerOn = typeof nidCheckEnabled !== 'undefined'
       && !!nidCheckEnabled
       && typeof checkSingleBenefit === 'function';
-    const unverifiedPeople = [
-      ...(state.lastExtracted.head.benefit_unverified === true
-        ? [{ record: state.lastExtracted.head, isHead: true }] : []),
-      ...((state.lastExtracted.family_members || [])
-        .filter((m) => m && m.benefit_unverified === true)
-        .map((m) => ({ record: m, isHead: false })))];
-    if (checkerOn && unverifiedPeople.length) {
-      await Promise.all(unverifiedPeople.map((person) =>
-        checkSingleBenefit(person.record, null,
-          { isHead: person.isHead, forceFresh: true })
-          .catch(() => ({ verdict: 'unverifiable' }))));
-    } else if (checkerOn) {
-      const bkey = (typeof benefitCheckKeyForHead === 'function')
-        ? benefitCheckKeyForHead(state.lastExtracted) : '';
-      const entry = (bkey
-        && typeof benefitCheckInFlight !== 'undefined'
-        && benefitCheckInFlight)
-        ? benefitCheckInFlight.get(bkey + '|head') : null;
-      const stored = (bkey && typeof benefitVerdicts !== 'undefined'
-        && benefitVerdicts) ? benefitVerdicts.get(bkey) : null;
-      if (entry && entry.promise) {
-        await entry.promise.catch(() => null);
-      } else if (stored && stored.at
-          && Date.now() - stored.at > 1800000) {
-        await checkSingleBenefit(state.lastExtracted.head, null,
-          { isHead: true, forceFresh: true })
-          .catch(() => ({ verdict: 'unverifiable' }));
+    // Toggle-governed (stated on the toggle): checker off runs
+    // no benefit network and never blocks; Verify popup decides.
+    if (checkerOn) {
+      const needing528 = fcBenefitPeopleNeedingCheck528(
+        state.lastExtracted);
+      out.benefitChecked528 = needing528.length;
+      if (needing528.length) {
+        // forceFresh bypasses the ~3min negative cache;
+        // in-flight checks join; network failure retries are
+        // bounded inside benefitCheckFetch / injector bridge,
+        // then unverifiable settles non-blocking.
+        await Promise.all(needing528.map((person) =>
+          checkSingleBenefit(person.record,
+            (typeof findNidCardForRecord === 'function'
+              ? findNidCardForRecord(person.record,
+                  person.isHead, person.idx) : null),
+            { isHead: person.isHead, forceFresh: true })
+            .catch(() => ({ verdict: 'unverifiable' }))));
       }
     }
     if (!state.lastExtracted || !state.lastExtracted.head) return out;
@@ -43214,7 +43263,7 @@ async function fcNumberPressCheck516(gate, benefitPromise) {
   const headKey516 = gate ? gate.headKey : '';
   const generation516 = gate ? gate.generation : 0;
   if (typeof nidCheckEnabled === 'undefined' || !nidCheckEnabled) {
-    fcPressSummary516('নম্বর যাচাই: NID/BRN যাচাই Off — '
+    fcPressSummary516('নম্বর যাচাই: NID/BRN + Benefit যাচাই Off — '
       + 'number auto-check skipped', 'idle');
     return { skipped: 'toggle-off' };
   }
@@ -43310,6 +43359,8 @@ async function fcNumberPressCheck516(gate, benefitPromise) {
       || ben516.verdict === 'not_receiving') {
     parts516.push('benefit: ' + ben516.verdict
       + (ben516.program ? ' (' + ben516.program + ')' : ''));
+  } else if (!ben516.verdict && !ben516.stillUnverified) {
+    parts516.push('benefit: not checked');
   } else {
     parts516.push("benefit: couldn't verify");
   }
