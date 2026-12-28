@@ -18,7 +18,7 @@
   // every panel/inject release instead of Date.now() on every open,
   // so the browser cache can serve the panel. The panel's Update
   // button fetches fresh and reloads to the new ?v= URL.
-  const FC_PANEL_VERSION = '4.9.529';
+  const FC_PANEL_VERSION = '4.9.530';
   const FC_HELPER_VERSION = 'helper-v78';
   const panelUrl = new URL('sidepanel.html?v=' + FC_PANEL_VERSION
     + '&parent=' + encodeURIComponent(location.origin), baseUrl).href;
@@ -132,7 +132,7 @@
   // on that namespace: legacy listeners never hear the new
   // protocol, and a v123+ injector additionally destroys its
   // predecessor (listeners/watchers/observers) on load.
-  const FC_EXPECTED_INJECTOR_VERSION = 'v384';
+  const FC_EXPECTED_INJECTOR_VERSION = 'v385';
   // (v4.9.249) Same-version injector already loaded: reuse it and
   // its protocol. Minting a fresh protocol + reloading on every
   // rerun destroyed the armed halnagad/normal watchers, so the
@@ -1379,6 +1379,26 @@
         window.dispatchEvent(new CustomEvent(fcEvent('BENEFIT_REQUEST'), { detail: { requestId: data.requestId, nid: data.nid, verification_type: data.verification_type, dob: data.dob } }));
       }
     }
+    if (data.action === 'FC_DUPLICATE_CHECK') {
+      if (injectorVersionBlocked()) {
+        sendStatusReply();
+        sendToPanel({ action: 'FC_DUPLICATE_RESPONSE',
+          detail: { requestId: data.requestId,
+            version: fcInjectorActualVersion(),
+            success: false, status: 0, payload: null,
+            errorKind: 'bridge',
+            error: injectorBlockedMessage('Duplicate check'),
+            message: injectorBlockedMessage('Duplicate check') } });
+      } else {
+        window.dispatchEvent(new CustomEvent(
+          fcEvent('DUPLICATE_REQUEST'),
+          { detail: { requestId: data.requestId,
+              verification_number: data.verification_number,
+              verification_type: data.verification_type,
+              member_only: data.member_only,
+              ignore_application_id: data.ignore_application_id } }));
+      }
+    }
     if (data.action === 'FC_SUBMITTED_READBACK') {
       // (v4.9.470) Submitted MongoDB source: panel asks injector
       // to read back the exact website submitted record/photos
@@ -1501,6 +1521,10 @@
 
   fcOnWindow(fcEvent('BENEFIT_RESULT'), (event) => {
     sendToPanel({ action: 'FC_BENEFIT_RESPONSE', detail: event.detail });
+  });
+
+  fcOnWindow(fcEvent('DUPLICATE_RESULT'), (event) => {
+    sendToPanel({ action: 'FC_DUPLICATE_RESPONSE', detail: event.detail });
   });
 
   fcOnWindow(fcEvent('SUBMITTED_READBACK_RESULT'), (event) => {
