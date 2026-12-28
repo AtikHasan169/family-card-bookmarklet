@@ -257,7 +257,7 @@
   // direct GET /captcha + one immediate form capture (first valid
   // wins; direct verify even on form page, programme-empty cannot
   // block captcha), captcha Refresh/Ask Again, popup Stop route.
-  const FC_INJECT_ACTUAL_VERSION = 'v384';
+  const FC_INJECT_ACTUAL_VERSION = 'v385';
   // (v130) Transition shim: this file is always fetched fresh
   // (cache-busted), while bookmarklet.js/sidepanel.js can be a
   // cached older pair whose exact-equality gate expects its own
@@ -55230,6 +55230,112 @@ candidates.sort((a, b) => a.rank - b.rank);
       reply(last || { status: 0, payload: null, errorKind: 'network', error: 'network error', attempts: 2 });
     } catch (err) {
       reply({ status: 0, payload: null, errorKind: 'bridge', error: 'bridge error: ' + String(err && err.message || err) });
+    }
+  });
+
+
+  // Duplicate identity check bridge (v385): panel asks, injector
+  // POSTs /family-card/check-duplicate-family-id from the bhata
+  // page origin with the enumerator session (site $axios
+  // interceptor attaches auth; token never read/logged/stored
+  // here), exactly as the website rule checkFreshFamilyId does.
+  // verification_type 1 = NID, 2 = BRN; program_id 24; members
+  // member_only 1, head omits member_only; ignore_application_id
+  // is the current draft, omitted when none. Bounded retry: one
+  // retry on timeout/network/HTTP 5xx; any failure replies exact
+  // and the panel settles unverifiable, non-blocking.
+  fcOnWindow(fcEvent('DUPLICATE_REQUEST'), async (event) => {
+    if (!fcInjectorAlive()) return;
+    const d = (event && event.detail) || {};
+    const reply = (detail) => window.dispatchEvent(
+      new CustomEvent(fcEvent('DUPLICATE_RESULT'),
+        { detail: { requestId: d.requestId, ...detail } }));
+    try {
+      const type = Number(d.verification_type) === 2 ? 2 : 1;
+      const value = String(d.verification_number || '')
+        .replace(/\D+/g, '');
+      const formatOk = type === 1
+        ? /^[1-9][0-9]{9}$|^(19|20)[0-9]{15}$/.test(value)
+        : /^(19|20)[0-9]{15}$/.test(value);
+      if (!formatOk) {
+        reply({ status: 0, payload: null,
+          errorKind: 'validation',
+          error: 'ID format invalid for duplicate check' });
+        return;
+      }
+      const dupBody = { verification_number: value,
+        verification_type: type, program_id: 24 };
+      const ignoreId = String(d.ignore_application_id || '').trim();
+      if (ignoreId) dupBody.ignore_application_id = ignoreId;
+      if (Number(d.member_only) === 1) dupBody.member_only = 1;
+      let last = null;
+      for (let attempt = 1; attempt <= 2; attempt++) {
+        const ctrl = typeof AbortController !== 'undefined'
+          ? new AbortController() : null;
+        let timedOut = false;
+        const timer = ctrl ? setTimeout(() => {
+          timedOut = true;
+          try { ctrl.abort(); } catch (_) {}
+        }, 9000) : null;
+        try {
+          let status = 0; let payload = null;
+          const vm = typeof fcApiContext === 'function'
+            ? (fcApiContext() || {}).vm : null;
+          if (vm && vm.$axios
+              && typeof vm.$axios.post === 'function') {
+            try {
+              const res = await vm.$axios.post(
+                fcReqApiUrl(vm,
+                  '/family-card/check-duplicate-family-id'),
+                dupBody,
+                { timeout: 9000, validateStatus: () => true,
+                  ...(ctrl ? { signal: ctrl.signal } : {}) });
+              status = Number(res && res.status) || 0;
+              payload = (res && res.data) || null;
+            } catch (err) {
+              if (err && err.response) {
+                status = Number(err.response.status) || 0;
+                payload = err.response.data || null;
+              } else throw err;
+            }
+          } else {
+            const res = await fetch(FC_URLS.api
+              + '/api/v1/family-card/check-duplicate-family-id', {
+              method: 'POST', credentials: 'include',
+              headers: { 'Content-Type': 'application/json',
+                Accept: 'application/json' },
+              body: JSON.stringify(dupBody),
+              ...(ctrl ? { signal: ctrl.signal } : {}),
+            });
+            status = res.status;
+            payload = await res.json().catch(() => null);
+          }
+          last = { status, payload, attempts: attempt,
+            errorKind: status >= 500 ? 'http' : '',
+            error: status >= 500
+              ? ('server HTTP ' + status) : '' };
+          if (!(status >= 500 && attempt < 2)) break;
+        } catch (err) {
+          const isTimeout = timedOut || (err
+            && (err.name === 'AbortError'
+              || /abort|timeout/i.test(
+                String(err.message || err))));
+          last = { status: 0, payload: null, attempts: attempt,
+            errorKind: isTimeout ? 'timeout' : 'network',
+            error: isTimeout ? 'server timeout'
+              : ('network error: '
+                + String((err && err.message) || err)) };
+          if (attempt >= 2) break;
+        } finally { if (timer) clearTimeout(timer); }
+        await new Promise((resolve) => setTimeout(resolve, 600));
+      }
+      reply(last || { status: 0, payload: null,
+        errorKind: 'network', error: 'network error',
+        attempts: 2 });
+    } catch (err) {
+      reply({ status: 0, payload: null, errorKind: 'bridge',
+        error: 'bridge error: '
+          + String((err && err.message) || err) });
     }
   });
 
