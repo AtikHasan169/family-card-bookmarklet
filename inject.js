@@ -257,7 +257,7 @@
   // direct GET /captcha + one immediate form capture (first valid
   // wins; direct verify even on form page, programme-empty cannot
   // block captcha), captcha Refresh/Ask Again, popup Stop route.
-  const FC_INJECT_ACTUAL_VERSION = 'v382';
+  const FC_INJECT_ACTUAL_VERSION = 'v383';
   // (v130) Transition shim: this file is always fetched fresh
   // (cache-busted), while bookmarklet.js/sidepanel.js can be a
   // cached older pair whose exact-equality gate expects its own
@@ -14224,6 +14224,13 @@
         const live=fcLiveIdentityState(nodes.allVms,ctx.headId,ctx.headDob);
         if(!live.matched)return false; // blank/mismatch fail closed
       }
+      // (v4.9.528) Consent watcher removed: heal never removes
+      // a tick and never re-ticks over a manual untick (normal,
+      // halnagad, halnagad Request). Website-only additions not
+      // in the panel snapshot cannot untick. Heal only ticks
+      // when complete (pre-Verify/pending-photo) or keeps the
+      // halnagad tick; submit gates are unchanged.
+      if(consentManualUntick)return false;
       if(ctx.kind==='halnagad'&&!ctx.requestMode514){
         // (v4.9.514) Heal never auto-removes halnagad tick for
         // missing/proof/skipped/gate reasons. Manual untick
@@ -14256,14 +14263,11 @@
         if (!missing.includes(m490)) missing.push(m490);
       }
       if(missing.length){
-        applyConsentValue(nodes.vmHead,nodes.allVms,ht,false);
-        consentManualUntick=false;
-        try{window.dispatchEvent(new CustomEvent(fcEvent('WEBSITE_TOAST'),
-          {detail:{kind:'warning',
-            text:'Consent tick removed — missing: '+missing.join('; ')}}));}catch(_){}
+        // (v4.9.528) Incomplete per panel snapshot: leave the
+        // checkbox exactly as the user/website has it. No
+        // force-untick, no removal toast.
         return false;
       }
-      if(consentManualUntick)return false;
       applyConsentValue(nodes.vmHead,nodes.allVms,ht,true);
       // (v4.9.471) Expand + prove Submit gate; exact warning
       // if the website gate still does not open.
@@ -14271,7 +14275,8 @@
       void fcVerifyConsentGate471(nodes.vmHead, nodes.allVms, ht)
         .then((gate471) => {
           if (!gate471.ok) {
-            applyConsentValue(nodes.vmHead,nodes.allVms,ht,false);
+            // (v4.9.528) Gate proof failed: warn exact, never
+            // remove the tick; auto-submit stays gate-blocked.
             try{window.dispatchEvent(new CustomEvent(fcEvent('WEBSITE_TOAST'),
               {detail:{kind:'warning',
                 text:'Consent gate: ' + gate471.reason}}));}catch(_){}
@@ -14280,7 +14285,16 @@
       return true;
     }catch(_){return false;}
   }
-  function installConsentGuard(){
+  function installConsentManualRecorder528(){
+    // (v4.9.528) Passive manual-tick recorder replacing the
+    // consent guard (Atik: additions made on the website, not
+    // the panel, must not untick). No completeness/proof check,
+    // no toast, never applies a value different from the one
+    // the user just set: it only records manual untick (so heal
+    // cannot re-tick over it) and mirrors the user's own value
+    // into the VM copies (halnagad tab-save consent sync).
+    // Identity/binding/expiry guards keep a different head or
+    // expired context completely untouched.
     if(typeof document==='undefined'||!document.addEventListener)return;
     const handler=(event)=>{
       if(!fcInjectorAlive())return;
@@ -14288,53 +14302,34 @@
       const wrap=t.closest?t.closest('.v-input'):null; if(!wrap)return;
       if(!/সম্মতি|ঘোষণা|consent|declaration/i.test(wrap.textContent||''))return;
       const input=wrap.querySelector?wrap.querySelector('input[type="checkbox"]'):null; if(!input||input.disabled)return;
+      const clickAt528=Date.now();
       setTimeout(()=>{
         if(!fcInjectorAlive())return;
         let nodes; try{nodes=getVueNodes();}catch(_){return;}
         const ctx=consentContext;
         if(!ctx||(ctx.kind!=='normal'&&ctx.kind!=='halnagad'))return;
-        // (v4.9.474) Guard only the armed form kind.
+        // A fresh one-time evaluation after this click supersedes
+        // it; never record the evaluation's own value as manual.
+        if(ctx.at&&ctx.at>clickAt528)return;
         if(fcOnHalnagadForm(nodes.allVms)!==(ctx.kind==='halnagad'))return;
-        // consent expiry checked first, before identity/skipped/tick work
         const expiresAt=ctx.expiresAt||((ctx.at||0)+600000);
         if(Date.now()>expiresAt){consentContext=null;return;}
         if(ctx.binding&&!fcBindingStillValid(ctx.binding,nodes.allVms))return;
         if(ctx.headId){
-          const live=fcLiveIdentityState(nodes.allVms,ctx.headId);
-          if(!live.matched)return; // blank live identity fails closed
-        }
-        const ht=getHeadTargetObj(nodes.vmHead);
-        if(ctx.kind==='halnagad'&&!ctx.requestMode514){
-          // (v4.9.514) Manual halnagad tick/untick stands;
-          // completeness check never force-removes it.
-          const cv514=wrap.__vue__;
-          const want514=cv514&&cv514.internalValue!==undefined
-            ?Number(cv514.internalValue)===1:!!input.checked;
-          applyConsentValue(nodes.vmHead,nodes.allVms,ht,want514);
-          consentManualUntick=!want514;
-          return;
-        }
-        if(ctx.skippedTabs&&ctx.skippedTabs.length){
-          applyConsentValue(nodes.vmHead,nodes.allVms,ht,false);
-          try{window.dispatchEvent(new CustomEvent(fcEvent('WEBSITE_TOAST'),{detail:{kind:'warning',text:'Consent tick removed — earlier tabs skipped: '+ctx.skippedTabs.join(', ')}}));}catch(_){}
-          return;
-        }
-        const missing=consentMissingFields(nodes.vmHead,nodes.vmMembers,nodes.allVms,ht,ctx.targetMemberList,ctx.counts,ctx.defs,fcConsentFreshExtras(nodes,null));
-        for (const m490 of fcConsentProofMissing490(ctx,nodes,ht,null)) {
-          if (!missing.includes(m490)) missing.push(m490);
+          const live=fcLiveIdentityState(nodes.allVms,ctx.headId,ctx.headDob);
+          if(!live.matched)return;
         }
         const cv=wrap.__vue__;
         const wantNow=cv&&cv.internalValue!==undefined?Number(cv.internalValue)===1:!!input.checked;
-        if(missing.length){
-          applyConsentValue(nodes.vmHead,nodes.allVms,ht,false); consentManualUntick=false;
-          try{window.dispatchEvent(new CustomEvent(fcEvent('WEBSITE_TOAST'),{detail:{kind:'warning',text:'Consent tick removed — missing: '+missing.join('; ')}}));}catch(_){}
-        }else{ applyConsentValue(nodes.vmHead,nodes.allVms,ht,wantNow); consentManualUntick=!wantNow; }
+        consentManualUntick=!wantNow;
+        const ht=getHeadTargetObj(nodes.vmHead);
+        applyConsentValue(nodes.vmHead,nodes.allVms,ht,wantNow);
       },50);
     };
     document.addEventListener('click',handler,true);
     fcInjectorListeners.push(['__document_click__',handler,true]);
   }
-  installConsentGuard();
+  installConsentManualRecorder528();
 
   function resolveProgramState(vmHead, allVms, headTarget) {
     // (v40) Prefer a NON-EMPTY applicationAllowanceValues array: the
@@ -22632,9 +22627,12 @@
           skippedTabs: [],
           kind: 'normal' };
         fcActiveWatcherBinding = consentContext.binding;
+        // (v4.9.528) Fresh one-time evaluation supersedes an
+        // earlier manual untick; a manual untick after this
+        // evaluation is recorded and stands against heal.
+        consentManualUntick = false;
         if (!preVerifyConsent) {
           applyConsentValue(vmHead,allVms,headTarget,consentWant);
-          if (consentWant) consentManualUntick = false;
           // (v4.9.471) Expand consent section and prove the
           // real gate: checkbox checked + Submit enabled.
           // Failure is exact missing, never false complete.
@@ -33507,10 +33505,12 @@ candidates.sort((a, b) => a.rank - b.rank);
     const pad523 = (b64part523.match(/=+$/) || [''])[0].length;
     const approx = Math.max(0,
       Math.floor(3 * b64part523.length / 4) - pad523);
-    // (v4.9.523) Fitting JPEG/PNG bytes pass through unchanged —
-    // halnagad handling is the website's, no 0.72 recompression.
+    // (v4.9.528) Website-exact: fitting JPEG bytes pass through
+    // unchanged (already website-processed); PNG (Signature
+    // included) and oversize re-encode below as exact-size
+    // JPEG. No PNG output on any slot.
     if (approx <= limit
-        && /^data:image\/(jpeg|jpg|png);base64,/i.test(raw)) return raw;
+        && /^data:image\/(jpeg|jpg);base64,/i.test(raw)) return raw;
     const deadline = Math.min(o.deadline || Infinity,
       Date.now() + (Number(o.timeoutMs) > 0 ? Number(o.timeoutMs) : 15000));
     return await new Promise((resolve, reject) => {
@@ -33537,10 +33537,10 @@ candidates.sort((a, b) => a.rank - b.rank);
       const img = new Image();
       img.onload = () => {
         try {
-          // Oversize/unsupported only: render once at the exact
-          // website slot size (cover), Signature PNG first, then
-          // JPEG quality 0.85 — lowering only if still oversize,
-          // always from the same canvas pixels.
+          // PNG/oversize/unsupported: render once at the exact
+          // website slot size (cover, white composite), JPEG
+          // quality 0.85, -0.07 steps to 0.35, then x0.85
+          // shrink (max 4 rounds), always from canvas pixels.
           const dims523 = { image: [180, 200],
             signature: [200, 80], house_image: [600, 400] }[o.slot]
             || [img.naturalWidth || 1, img.naturalHeight || 1];
@@ -33562,17 +33562,14 @@ candidates.sort((a, b) => a.rank - b.rank);
             const pad = (p.match(/=+$/) || [''])[0].length;
             return Math.max(0, Math.floor(3 * p.length / 4) - pad);
           };
-          if (o.slot === 'signature') {
-            const png523 = c.toDataURL('image/png');
-            if (sizeOf523(png523) <= limit) { finish(resolve, png523); return; }
-          }
           let cv523 = c;
-          for (let round = 0; round < 5; round++) {
+          for (let round = 0; round <= 4; round++) {
             for (let q = 0.85; q >= 0.35; q -= 0.07) {
               const out = cv523.toDataURL('image/jpeg',
                 Math.round(q * 100) / 100);
               if (sizeOf523(out) <= limit) { finish(resolve, out); return; }
             }
+            if (round === 4) break;
             const smaller = document.createElement('canvas');
             smaller.width = Math.max(1, Math.round(cv523.width * 0.85));
             smaller.height = Math.max(1, Math.round(cv523.height * 0.85));
@@ -51039,15 +51036,16 @@ candidates.sort((a, b) => a.rank - b.rank);
     };
     const limit = 204800; // website max every slot
     if (!blob || !blob.size) throw new Error('Empty photo');
-    // (v4.9.523) Website-identical: fitting JPEG/PNG bytes pass
-    // through byte-for-byte. No forceJpeg recompression — a PNG
-    // Signature stays PNG. Only oversize/unsupported converts,
-    // starting at JPEG quality 0.85 below.
+    // (v4.9.528) Website-exact JPEG every slot: fitting JPEG
+    // bytes pass through byte-for-byte (pulled/panel photos are
+    // already website-processed, proof hashes unchanged); PNG
+    // (Signature included), oversize and unsupported convert
+    // below at exact slot dimensions, white composite, JPEG
+    // q0.85 -0.07 steps to 0.35, x0.85 shrink max 4 rounds.
     const type523 = String(blob.type || '').toLowerCase()
       .replace('image/jpg', 'image/jpeg');
-    const name = field + (type523 === 'image/png' ? '.png' : '.jpg');
-    if (blob.size <= limit
-        && (type523 === 'image/jpeg' || type523 === 'image/png')) {
+    const name = field + '.jpg';
+    if (blob.size <= limit && type523 === 'image/jpeg') {
       return new File([blob], name, { type: type523 });
     }
     let bitmap = null;
@@ -51063,15 +51061,23 @@ candidates.sort((a, b) => a.rank - b.rank);
           img.src = objectUrl;
         }), 'Photo image decode', 8000);
       }
-      let w = bitmap.width || bitmap.naturalWidth;
-      let h = bitmap.height || bitmap.naturalHeight;
-      if (!w || !h) throw new Error('Photo could not be decoded');
-      // Oversize known slot: exact website dimensions first.
+      const srcW528 = bitmap.width || bitmap.naturalWidth;
+      const srcH528 = bitmap.height || bitmap.naturalHeight;
+      if (!srcW528 || !srcH528) throw new Error('Photo could not be decoded');
+      // Known slot: exact website dimensions first.
       const dims523 = { image: [180, 200], signature: [200, 80],
         house_image: [600, 400] }[field];
-      if (dims523 && blob.size > limit) { w = dims523[0]; h = dims523[1]; }
-      for (let round = 0; round < 8; round++) {
-        for (const q of [0.85, 0.75, 0.65, 0.55, 0.45, 0.35]) {
+      let w = dims523 ? dims523[0] : srcW528;
+      let h = dims523 ? dims523[1] : srcH528;
+      if (!dims523) {
+        // Unknown slot: contain-fit 600x400 first so the
+        // bounded x0.85 shrink can always reach the cap.
+        const fit528 = Math.min(1, 600 / w, 400 / h);
+        w = Math.max(1, Math.round(w * fit528));
+        h = Math.max(1, Math.round(h * fit528));
+      }
+      for (let round = 0; round <= 4; round++) {
+        for (let q = 0.85; q >= 0.35; q -= 0.07) {
           const cv = document.createElement('canvas');
           cv.width = Math.max(1, Math.round(w));
           cv.height = Math.max(1, Math.round(h));
@@ -51080,11 +51086,19 @@ candidates.sort((a, b) => a.rank - b.rank);
           ctx.fillRect(0, 0, cv.width, cv.height);
           ctx.imageSmoothingEnabled = true;
           ctx.imageSmoothingQuality = 'high';
-          ctx.drawImage(bitmap, 0, 0, cv.width, cv.height);
-          const out = await bounded(() => new Promise((resolve) => cv.toBlob(resolve, 'image/jpeg', q)), 'Photo canvas encode', 5000);
+          // Cover-crop centre like the website, never stretch.
+          const cover528 = Math.max(cv.width / srcW528,
+            cv.height / srcH528);
+          const dw528 = srcW528 * cover528;
+          const dh528 = srcH528 * cover528;
+          ctx.drawImage(bitmap, (cv.width - dw528) / 2,
+            (cv.height - dh528) / 2, dw528, dh528);
+          const out = await bounded(() => new Promise((resolve) => cv.toBlob(resolve, 'image/jpeg', Math.round(q * 100) / 100)), 'Photo canvas encode', 5000);
           if (out && out.size <= limit) return new File([out], name, { type: 'image/jpeg' });
         }
-        w *= 0.8; h *= 0.8;
+        if (round === 4) break;
+        w = Math.max(Math.min(90, w), Math.round(w * 0.85));
+        h = Math.max(Math.min(100, h), Math.round(h * 0.85));
       }
       throw new Error('Photo could not be reduced to the site size limit');
     } finally {
@@ -54663,15 +54677,25 @@ candidates.sort((a, b) => a.rank - b.rank);
     };
     if (recheck.length && photoOpts.priority !== 'halnagad-image' && !photoStopped() && !photoStale() && !photoDeadlineExceeded()) {
       if (!isHalnagadMediaVm(mediaVm) && !isHalnagadUpdatePath()) {
-        // (v118) Normal form: two in-click recheck passes (1.5s
-        // apart), still no background watcher. Pass 1 retries
-        // failed slots once more on a fresh VM and heals reverts;
-        // pass 2 verifies again so a late draft-load revert is
-        // caught inside the same click or reported honestly.
-        await new Promise((r) => setTimeout(r, 1500));
+        // (v4.9.528) No fixed 1.5s+1.5s sleeps: recheck
+        // immediately. Clean success (every slot counted, pass
+        // 1 confirms landed) finishes with zero sleep; only a
+        // failed/reverted slot waits once (~800ms) and gets
+        // pass 2. The 45s watcher still guards late reverts.
+        const pathsBefore528 = recheck.map((rec) =>
+          rec.newPath || rec.newPreview || '');
+        const cleanBefore528 = recheck.every((rec) =>
+          rec.counted && !rec.failedReplace);
         await doPhotoRecheck(1);
-        await new Promise((r) => setTimeout(r, 1500));
-        await doPhotoRecheck(2);
+        const needsSecond528 = !cleanBefore528
+          || recheck.some((rec, i528) => rec.failedReplace
+            || (rec.newPath || rec.newPreview || '')
+              !== pathsBefore528[i528]);
+        if (needsSecond528 && !photoStopped() && !photoStale()
+            && !photoDeadlineExceeded()) {
+          await new Promise((r) => setTimeout(r, 800));
+          await doPhotoRecheck(2);
+        }
       } else if (typeof siteSavingGate === 'function' && siteSavingGate([mediaVm], Date.now())) {
         // (v106) Gated recheck is deferred to settle, never dropped.
         let deferredDone = false;
