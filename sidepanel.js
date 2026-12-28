@@ -1050,7 +1050,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.529-live';
+const CURRENT_VERSION_TAG = 'v4.9.530-live';
 // (v4.9.243) Cross-Chrome-tab panel data (bookmarklet session
 // publish/seed); injector requirement unchanged from v4.9.242.
 // (v4.9.248) The panel requires injector v125. The bookmarklet
@@ -1059,7 +1059,7 @@ const CURRENT_VERSION_TAG = 'v4.9.529-live';
 // after an update — even when a bfcache/SPA restore resurrects
 // the old closure. The banner shows only while the replacement
 // is still loading.
-const EXPECTED_INJECTOR_VERSION = 'v384';
+const EXPECTED_INJECTOR_VERSION = 'v385';
 
 
 let injectorVersionKnown = '';
@@ -14677,7 +14677,7 @@ function initApp() {
   // off hides the button and stops the auto-check. Remembered across
   // sessions.
   const nidCheckToggleBtn = $('nidCheckToggleBtn');
-  const paintNidCheckBtn = () => { if (nidCheckToggleBtn) { nidCheckToggleBtn.textContent = nidCheckEnabled ? 'NID/BRN + Benefit যাচাই: On' : 'NID/BRN + Benefit যাচাই: Off'; nidCheckToggleBtn.setAttribute('aria-pressed', nidCheckEnabled ? 'true' : 'false'); } };
+  const paintNidCheckBtn = () => { if (nidCheckToggleBtn) { nidCheckToggleBtn.textContent = nidCheckEnabled ? 'NID/BRN + Benefit + Duplicate যাচাই: On' : 'NID/BRN + Benefit + Duplicate যাচাই: Off'; nidCheckToggleBtn.setAttribute('aria-pressed', nidCheckEnabled ? 'true' : 'false'); } };
   paintNidCheckBtn();
   if (typeof wireRequestResultCard === 'function') wireRequestResultCard();
   paintRequestMode();
@@ -14699,12 +14699,12 @@ function initApp() {
     paintNidCheckBtn();
     if (typeof paintUniversalCheckBtn === 'function') paintUniversalCheckBtn();
     if (state.lastExtracted) renderExtractedCards(state.lastExtracted);
-    setStatus(nidCheckEnabled ? 'NID/BRN + Benefit check on — head and members are checked automatically; Check NID / Check BRN sits beside প্রধান করুন.' : 'NID/BRN + Benefit check off — nothing is checked (benefit auto-check is governed by this toggle).', 'ok');
+    setStatus(nidCheckEnabled ? 'NID/BRN + Benefit + Duplicate check on — head and members are checked automatically; Check NID / Check BRN sits beside প্রধান করুন.' : 'NID/BRN + Benefit + Duplicate check off — nothing is checked (benefit and duplicate auto-check are governed by this toggle).', 'ok');
     if (nidCheckEnabled && state.lastExtracted) {
       // Toggle-on reruns the batches (v4.9.177): bump the landing so
       // the once-per-landing guards pass; decided verdicts still skip.
       state._nidAutoCheckLanding = (state._nidAutoCheckLanding || 0) + 1;
-      runNidBatchCheck(state.lastExtracted); runBrnBatchCheck(state.lastExtracted); runMobileBatchCheck(state.lastExtracted); runBenefitBatchCheck(state.lastExtracted, null, { manual: true });
+      runNidBatchCheck(state.lastExtracted); runBrnBatchCheck(state.lastExtracted); runMobileBatchCheck(state.lastExtracted); runBenefitBatchCheck(state.lastExtracted, null, { manual: true }); runDuplicateBatchCheck(state.lastExtracted);
     }
   });
 
@@ -14754,7 +14754,7 @@ function initApp() {
       if (secs >= 5) setStatus('Checking NIDs/BRNs… still waiting for result (' + secs + 's, slow network)', 'ok');
     }, 5000);
     try {
-      const batchResults = await Promise.all([runNidBatchCheck(state.lastExtracted), runBrnBatchCheck(state.lastExtracted), runMobileBatchCheck(state.lastExtracted, { manual: true }), runBenefitBatchCheck(state.lastExtracted, null, { manual: true })]);
+      const batchResults = await Promise.all([runNidBatchCheck(state.lastExtracted), runBrnBatchCheck(state.lastExtracted), runMobileBatchCheck(state.lastExtracted, { manual: true }), runBenefitBatchCheck(state.lastExtracted, null, { manual: true }), runDuplicateBatchCheck(state.lastExtracted)]);
       // (v4.9.488) BRN member present but no BRN check ran and no
       // stored verdict: say exact why instead of silent nothing.
       // BRN check is the BDRIS gateway, independent of bhata
@@ -14853,6 +14853,7 @@ function handleIncomingMessages(e) {
   if (!isAllowedParentOrigin(e.origin)) return;
   learnedParentOrigin = String(e.origin || '');
   if (e.data.action === 'FC_BENEFIT_RESPONSE') { if (typeof handleBenefitBridgeResponse === 'function') handleBenefitBridgeResponse(e.data.detail); return; }
+  if (e.data.action === 'FC_DUPLICATE_RESPONSE') { if (typeof handleDuplicateBridgeResponse === 'function') handleDuplicateBridgeResponse(e.data.detail); return; }
   if (e.data.action === 'FC_SUBMITTED_READBACK_RESPONSE') {
     if (typeof fcSubmittedReadbackResponse470 === 'function') {
       fcSubmittedReadbackResponse470(e.data.detail);
@@ -15057,6 +15058,14 @@ function handleIncomingMessages(e) {
               .test(String(k)) && v && typeof v === 'object'
               && !Array.isArray(v) && isFreshAt(v.at, 1800000));
         }
+        if (typeof duplicateVerdicts530 !== 'undefined') {
+          mergeMap418(s.duplicateVerdicts, duplicateVerdicts530,
+            (k, v) => /^[12]\|\d+\|\d{4}-\d{2}-\d{2}\|(head|member)\|\d*$/
+              .test(String(k)) && v && typeof v === 'object'
+              && !Array.isArray(v)
+              && ['duplicate', 'none'].includes(v.verdict)
+              && isFreshAt(v.at, 1800000));
+        }
         if (typeof brnCheckVerdicts !== 'undefined') {
           mergeMap418(s.brnVerdicts, brnCheckVerdicts);
         }
@@ -15249,7 +15258,7 @@ function handleIncomingMessages(e) {
         // page — re-run the batches for the members who have no stored
         // verdict yet (the batches skip the ones already verdicted, so
         // a good verdict is never overwritten by a transient failure).
-        if (nidCheckEnabled) { runNidBatchCheck(state.lastExtracted); runBrnBatchCheck(state.lastExtracted); runMobileBatchCheck(state.lastExtracted); runBenefitBatchCheck(state.lastExtracted); }
+        if (nidCheckEnabled) { runNidBatchCheck(state.lastExtracted); runBrnBatchCheck(state.lastExtracted); runMobileBatchCheck(state.lastExtracted); runBenefitBatchCheck(state.lastExtracted); runDuplicateBatchCheck(state.lastExtracted); }
         if (typeof window.__fcScheduleHelperAutoCheck443 === 'function') {
           window.__fcScheduleHelperAutoCheck443('landing');
         }
@@ -16103,6 +16112,11 @@ function handleIncomingMessages(e) {
       // members); fresh stored verdicts are reused, no refetch.
       if (typeof runBenefitBatchCheck === 'function') {
         runBenefitBatchCheck(state.lastExtracted);
+      }
+      // (v4.9.530) Pull runs the duplicate batch too (head +
+      // members, ignore id = pulled current draft).
+      if (typeof runDuplicateBatchCheck === 'function') {
+        runDuplicateBatchCheck(state.lastExtracted);
       }
       if (typeof window.__fcScheduleHelperAutoCheck443 === 'function') {
         window.__fcScheduleHelperAutoCheck443('landing');
@@ -19560,6 +19574,505 @@ function publishHalnagadGateIdentity(data) {
 }
 // BENEFIT_CHECK_END
 
+
+// DUPLICATE_CHECK_START
+// Duplicate identity check (v4.9.530): head + every member, one
+// request per person in parallel, POST
+// /family-card/check-duplicate-family-id (website bundle rule
+// checkFreshFamilyId). verification_type 1 = NID (10-digit, or
+// 17-digit starting 19/20), 2 = BRN (17-digit starting 19/20) —
+// bundle checkNumber/familyMemberDocByAge + radio values prove
+// the mapping. program_id 24 always. Members send member_only 1;
+// the head omits member_only, exactly as the bundle body does
+// (member_only: n ? 1 : void 0). ignore_application_id is the
+// current draft/application ID owner-bound to this head, omitted
+// when none exists yet. Governed by the same toggle as benefit
+// (NID/BRN + Benefit + Duplicate যাচাই): toggle off runs no
+// duplicate network; a fresh known duplicate verdict still stops
+// fill/save/submit exact, naming the person. Network/bridge
+// failure is unverifiable, visible, non-blocking, bounded retry
+// inside the fetch/bridge. Verdicts are owner-bound by exact
+// type + ID + DOB + member_only + ignore id; a fresh verdict
+// (30 min, like benefit) is reused, same ID+DOB never requests
+// twice, in-flight checks join.
+const duplicateVerdicts530 = new Map();
+const duplicateNegativeCache530 = new Map();
+const duplicateCheckInFlight530 = new Map();
+const duplicateBridgePending530 = new Map();
+const duplicateScheduleTimers530 = new Map();
+let duplicateBridgeSeq530 = 0;
+function fcDuplicatePersonName530(record, isHead) {
+  const rec = record || {};
+  return String(rec.name_bn || rec.name_en || rec.relation
+    || (isHead ? 'Head' : 'Member')).trim()
+    || (isHead ? 'Head' : 'Member');
+}
+function fcDuplicateIgnoreId530() {
+  try {
+    if (typeof fcCurrentApplicationIds490 !== 'function') return '';
+    const ids = fcCurrentApplicationIds490() || {};
+    return String(ids.applicationId || ids.draftId || '').trim();
+  } catch (_) { return ''; }
+}
+function fcDuplicateKey530(type, value, dobNorm, memberOnly, ignoreId) {
+  return type + '|' + value + '|' + dobNorm + '|'
+    + (memberOnly ? 'member' : 'head') + '|'
+    + String(ignoreId || '');
+}
+function fcDuplicateIdentity530(record, isHead) {
+  if (!record) return { ok: false, warning: 'no record' };
+  const isBrn = String(record.doc_type || '')
+    .toUpperCase().trim() === 'BRN';
+  // Head is NID-only (programme 24); a head BRN is never
+  // duplicate-checked, matching the head identity gates.
+  if (isHead && isBrn) return { ok: false, skipped: 'head-brn' };
+  const chk = checkIdNumber(
+    identityRecordId(record, !!isHead), record.dob,
+    record.doc_type);
+  const dob = chk && chk.ok && chk.value
+    ? parseNidDob(record.dob) : null;
+  if (!chk || !chk.ok || !chk.value || !dob) {
+    return { ok: false,
+      warning: (chk && chk.warning)
+        || 'valid NID/BRN and DOB required' };
+  }
+  const type = isBrn ? 2 : 1;
+  const value = String(chk.value);
+  // Bundle format gate: invalid shapes never reach the network.
+  const formatOk = type === 1
+    ? /^[1-9][0-9]{9}$|^(19|20)[0-9]{15}$/.test(value)
+    : /^(19|20)[0-9]{15}$/.test(value);
+  if (!formatOk) {
+    return { ok: false, warning: type === 1
+      ? 'NID format invalid for duplicate check'
+      : 'BRN format invalid for duplicate check' };
+  }
+  const dobNorm = normalizeVerdictDob(dob);
+  const memberOnly = !isHead;
+  const ignoreId = fcDuplicateIgnoreId530();
+  return { ok: true, type, value, dob, dobNorm, memberOnly,
+    ignoreId,
+    key: fcDuplicateKey530(type, value, dobNorm, memberOnly,
+      ignoreId) };
+}
+function fcDuplicateStored530(identity) {
+  if (!identity || !identity.ok) return null;
+  const stored = duplicateVerdicts530.get(identity.key) || null;
+  if (!stored || !stored.verdict
+      || stored.verdict === 'unverifiable') return null;
+  return (typeof isFreshAt === 'function'
+    && isFreshAt(stored.at, 1800000)) ? stored : null;
+}
+function classifyDuplicateResult530(input) {
+  const inp = input || {};
+  const payload = (inp.payload && typeof inp.payload === 'object'
+    && !Array.isArray(inp.payload)) ? inp.payload : null;
+  const root = payload && payload.data
+    && typeof payload.data === 'object'
+    && !Array.isArray(payload.data) ? payload.data : payload;
+  const raw = root ? root.is_duplicate : undefined;
+  const isDup = raw === true || raw === 1
+    || (typeof raw === 'string' && /^(1|true|yes)$/i.test(raw.trim()));
+  const isNone = raw === false || raw === 0
+    || (typeof raw === 'string' && /^(0|false|no)$/i.test(raw.trim()));
+  const status = Number(inp.status || 0);
+  if ((isDup || isNone) && status < 500
+      && ![401, 403].includes(status)) {
+    return { verdict: isDup ? 'duplicate' : 'none',
+      message: String((root && root.message)
+        || (payload && payload.message) || '').trim(),
+      status };
+  }
+  const err = String(inp.error || inp.message || '').trim();
+  const kind = String(inp.errorKind || '').toLowerCase();
+  const reason = kind === 'timeout' || /timeout|abort/i.test(err)
+    ? 'server timeout'
+    : kind === 'bridge' ? (err || 'bridge timeout — injector did not reply')
+    : status ? 'server HTTP ' + status
+    : err || 'server returned no verdict';
+  return { verdict: 'unverifiable', message: '', reason, status };
+}
+function paintDuplicateNote(cardEl, record, result, opts) {
+  if (!cardEl || typeof document === 'undefined'
+      || !document.createElement) return;
+  const isHead = !!(opts && opts.isHead);
+  let shown = result || null;
+  if (!shown) {
+    const identity = fcDuplicateIdentity530(record, isHead);
+    shown = identity.ok ? fcDuplicateStored530(identity) : null;
+    if (!shown) {
+      const neg = identity.ok
+        ? duplicateNegativeCache530.get(identity.key) : null;
+      if (neg && Date.now() - neg.at < 180000) shown = neg.out;
+    }
+  }
+  let el = cardEl.querySelector
+    ? cardEl.querySelector('[data-duplicate-note]') : null;
+  if (!shown || !shown.verdict) {
+    if (el) el.style.display = 'none';
+    return;
+  }
+  if (!el) {
+    el = document.createElement('div');
+    el.dataset.duplicateNote = '1';
+    cardEl.appendChild(el);
+  }
+  const name = fcDuplicatePersonName530(record, isHead);
+  const duplicate = shown.verdict === 'duplicate';
+  el.style.cssText = 'font-size:11px; font-weight:600; color:'
+    + (duplicate ? 'var(--danger)' : 'var(--accent)')
+    + '; padding:4px 8px;';
+  el.textContent = shown.verdict === 'checking'
+    ? 'Duplicate checking… — ' + name
+    : duplicate
+      ? 'Duplicate — ' + name + ': '
+        + (shown.message
+          || 'এই পরিচয়পত্র নম্বর ইতিমধ্যে পরিবার কার্ডে ব্যবহার করা হয়েছে।')
+      : shown.verdict === 'unverifiable'
+        ? "Duplicate: couldn't verify — " + name
+          + (shown.reason ? ' (' + shown.reason + ')' : '')
+        : 'Duplicate: nai — ' + name;
+  el.style.display = '';
+}
+function handleDuplicateBridgeResponse(detail) {
+  if (!detail || !detail.requestId) return;
+  const pending = duplicateBridgePending530.get(detail.requestId);
+  if (!pending) return;
+  duplicateBridgePending530.delete(detail.requestId);
+  pending(detail);
+}
+async function duplicateCheckFetch530(identity) {
+  const body = { verification_number: identity.value,
+    verification_type: identity.type, program_id: 24 };
+  if (identity.ignoreId) {
+    body.ignore_application_id = identity.ignoreId;
+  }
+  if (identity.memberOnly) body.member_only = 1;
+  // Bridge first: the bhata page origin carries the enumerator
+  // session (bundle attaches Bearer auth); panel origin is
+  // GitHub Pages, so direct fetch is only the dummy fallback.
+  if (typeof postToParent === 'function') {
+    const requestId = 'dup' + (++duplicateBridgeSeq530)
+      + '-' + Date.now();
+    let bridgeSent = false;
+    const bridged = await new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        duplicateBridgePending530.delete(requestId);
+        resolve({ status: 0, payload: null,
+          errorKind: 'bridge',
+          error: 'bridge timeout — injector did not reply' });
+      }, 22000);
+      duplicateBridgePending530.set(requestId, (detail) => {
+        clearTimeout(timer); resolve(detail);
+      });
+      bridgeSent = postToParent({ action: 'FC_DUPLICATE_CHECK',
+        requestId, verification_number: identity.value,
+        verification_type: identity.type,
+        member_only: identity.memberOnly ? 1 : 0,
+        ignore_application_id: identity.ignoreId || '' });
+      if (!bridgeSent) {
+        clearTimeout(timer);
+        duplicateBridgePending530.delete(requestId);
+        resolve(null);
+      }
+    });
+    if (bridged && (bridged.payload !== undefined
+        || bridged.success === false)) {
+      return classifyDuplicateResult530({ ...bridged,
+        payload: bridged.payload !== undefined
+          ? bridged.payload : null,
+        errorKind: bridged.errorKind || 'bridge',
+        error: bridged.error || bridged.message || 'bridge error' });
+    }
+    // A sent bridge request may still be running in the
+    // injector: never fire the same check again directly.
+    if (bridgeSent) {
+      return { verdict: 'unverifiable', message: '',
+        reason: 'bridge timeout — injector did not reply' };
+    }
+  }
+  let last = null;
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    const ctrl = typeof AbortController !== 'undefined'
+      ? new AbortController() : null;
+    let timedOut = false;
+    const timer = ctrl ? setTimeout(() => {
+      timedOut = true;
+      try { ctrl.abort(); } catch (_) {}
+    }, 9000) : null;
+    try {
+      const res = await fetch(FC_URLS.api
+        + '/api/v1/family-card/check-duplicate-family-id', {
+        method: 'POST', credentials: 'include',
+        headers: { 'Content-Type': 'application/json',
+          Accept: 'application/json' },
+        body: JSON.stringify(body),
+        ...(ctrl ? { signal: ctrl.signal } : {}),
+      });
+      const payload = await res.json().catch(() => null);
+      last = { status: res.status, payload, attempts: attempt,
+        errorKind: res.status >= 500 ? 'http' : '',
+        error: res.status >= 500
+          ? 'server HTTP ' + res.status : '' };
+      if (!(res.status >= 500 && attempt < 2)) break;
+    } catch (err) {
+      const isTimeout = timedOut || (err
+        && (err.name === 'AbortError'
+          || /abort|timeout/i.test(String(err.message || err))));
+      last = { status: 0, payload: null, attempts: attempt,
+        errorKind: isTimeout ? 'timeout' : 'network',
+        error: isTimeout ? 'server timeout'
+          : 'network error: ' + String((err && err.message) || err) };
+      if (attempt >= 2) break;
+    } finally { if (timer) clearTimeout(timer); }
+    await new Promise((resolve) => setTimeout(resolve, 600));
+  }
+  return classifyDuplicateResult530(last
+    || { status: 0, payload: null, errorKind: 'network',
+      error: 'network error' });
+}
+function fcDuplicateCurrentMatches530(identity) {
+  const data = (typeof state !== 'undefined' && state)
+    ? state.lastExtracted : null;
+  if (!data || !identity || !identity.ok) return [];
+  const matches = [];
+  const consider = (rec, isHead, idx) => {
+    if (!rec) return;
+    const other = fcDuplicateIdentity530(rec, isHead);
+    if (other.ok && other.key === identity.key) {
+      matches.push({ rec, isHead: !!isHead, idx });
+    }
+  };
+  if (!identity.memberOnly && data.head) {
+    consider(data.head, true, -1);
+  }
+  if (identity.memberOnly
+      && Array.isArray(data.family_members)) {
+    data.family_members.forEach((m, i) => consider(m, false, i));
+  }
+  return matches;
+}
+async function checkSingleDuplicate(record, cardEl, opts) {
+  opts = opts || {};
+  const isHead = !!opts.isHead;
+  const identity = fcDuplicateIdentity530(record, isHead);
+  if (!identity.ok) {
+    if (opts.manual && !identity.skipped) {
+      paintDuplicateNote(cardEl, record,
+        { verdict: 'unverifiable',
+          reason: identity.warning || 'valid NID/BRN and DOB required' },
+        { isHead });
+    }
+    return { verdict: 'unverifiable', skipped: true,
+      reason: identity.warning || identity.skipped || '' };
+  }
+  const settle = (out) => {
+    const matches = fcDuplicateCurrentMatches530(identity);
+    if (!matches.length) return { ...out, superseded: true };
+    for (const match of matches) {
+      const card = match.rec === record && cardEl ? cardEl
+        : (typeof findNidCardForRecord === 'function'
+          ? findNidCardForRecord(match.rec, match.isHead,
+              match.idx) : null);
+      paintDuplicateNote(card, match.rec, out,
+        { isHead: match.isHead });
+    }
+    return out;
+  };
+  if (!opts.manual && !opts.forceFresh) {
+    const stored = fcDuplicateStored530(identity);
+    if (stored) return settle(stored);
+    const neg = duplicateNegativeCache530.get(identity.key);
+    if (neg && Date.now() - neg.at < 180000) {
+      return settle(neg.out);
+    }
+  }
+  paintDuplicateNote(cardEl, record, { verdict: 'checking' },
+    { isHead });
+  if (duplicateCheckInFlight530.has(identity.key)) {
+    const joined = await duplicateCheckInFlight530
+      .get(identity.key);
+    return settle(joined);
+  }
+  const task = (async () => {
+    const out = await duplicateCheckFetch530(identity);
+    out.at = Date.now();
+    if (out.verdict !== 'unverifiable') {
+      duplicateVerdicts530.set(identity.key, out);
+      duplicateNegativeCache530.delete(identity.key);
+    } else {
+      duplicateNegativeCache530.set(identity.key,
+        { out, at: out.at });
+    }
+    return out;
+  })();
+  duplicateCheckInFlight530.set(identity.key, task);
+  try {
+    const out = await task;
+    const settled = settle(out);
+    if (typeof saveSessionState === 'function') {
+      try { saveSessionState(); } catch (_) {}
+    }
+    return settled;
+  } finally {
+    if (duplicateCheckInFlight530.get(identity.key) === task) {
+      duplicateCheckInFlight530.delete(identity.key);
+    }
+  }
+}
+function fcDuplicatePeople530(data) {
+  const people = [];
+  if (data && data.head) {
+    people.push({ record: data.head, isHead: true, idx: -1 });
+  }
+  if (data && Array.isArray(data.family_members)) {
+    data.family_members.forEach((m, i) => {
+      people.push({ record: m, isHead: false, idx: i });
+    });
+  }
+  return people;
+}
+async function runDuplicateBatchCheck(data, findCard, opts) {
+  if (typeof nidCheckEnabled === 'undefined'
+      || !nidCheckEnabled) return [];
+  const groups = new Map();
+  for (const person of fcDuplicatePeople530(data)) {
+    const identity = fcDuplicateIdentity530(
+      person.record, person.isHead);
+    if (!identity.ok) continue;
+    if (!groups.has(identity.key)) groups.set(identity.key, []);
+    groups.get(identity.key).push(person);
+  }
+  // One request per distinct ID+DOB, all people in parallel.
+  const jobs = [...groups.values()].map(async (group) => {
+    const first = group[0];
+    const card = (typeof findCard === 'function')
+      ? findCard(first.record, first.isHead, first.idx)
+      : (typeof findNidCardForRecord === 'function'
+        ? findNidCardForRecord(first.record, first.isHead,
+            first.idx) : null);
+    return checkSingleDuplicate(first.record, card,
+      { isHead: first.isHead,
+        forceFresh: !!(opts && opts.forceFresh) });
+  });
+  return Promise.all(jobs);
+}
+function fcDuplicatePeopleNeedingCheck530(data) {
+  const seen = new Set();
+  const needing = [];
+  for (const person of fcDuplicatePeople530(data)) {
+    const identity = fcDuplicateIdentity530(
+      person.record, person.isHead);
+    if (!identity.ok || seen.has(identity.key)) continue;
+    seen.add(identity.key);
+    if (!fcDuplicateStored530(identity)) needing.push(person);
+  }
+  return needing;
+}
+function fcDuplicateKnown530(data) {
+  const known = [];
+  const seen = new Set();
+  for (const person of fcDuplicatePeople530(data)) {
+    const identity = fcDuplicateIdentity530(
+      person.record, person.isHead);
+    if (!identity.ok || seen.has(identity.key)) continue;
+    seen.add(identity.key);
+    const stored = fcDuplicateStored530(identity);
+    if (stored && stored.verdict === 'duplicate') {
+      known.push({ record: person.record,
+        isHead: person.isHead, idx: person.idx,
+        name: fcDuplicatePersonName530(
+          person.record, person.isHead),
+        message: stored.message || '' });
+    }
+  }
+  return known;
+}
+function fcDuplicateStopText530(known) {
+  const first = (known || [])[0] || {};
+  const extra = known && known.length > 1
+    ? ' (+' + (known.length - 1) + ' more duplicate person(s))'
+    : '';
+  return 'Duplicate ID — ' + (first.name || 'Member') + ': '
+    + (first.message
+      || 'এই পরিচয়পত্র নম্বর ইতিমধ্যে পরিবার কার্ডে ব্যবহার করা হয়েছে।')
+    + extra;
+}
+async function fcDuplicateGate530(gate) {
+  const out = { duplicates: [], unverifiable: 0, checked: 0,
+    skipped: '' };
+  try {
+    const data = (typeof state !== 'undefined' && state)
+      ? state.lastExtracted : null;
+    if (!data || !data.head) { out.skipped = 'no-data'; return out; }
+    const checkerOn = typeof nidCheckEnabled !== 'undefined'
+      && !!nidCheckEnabled;
+    if (!checkerOn) {
+      out.skipped = 'toggle-off';
+      out.duplicates = fcDuplicateKnown530(data);
+      return out;
+    }
+    const needing = fcDuplicatePeopleNeedingCheck530(data);
+    out.checked = needing.length;
+    if (needing.length) {
+      // forceFresh bypasses the ~3 min unverifiable cache;
+      // fresh verdicts were filtered above, in-flight joins,
+      // network retry is bounded inside the fetch/bridge.
+      const results = await Promise.all(needing.map((person) =>
+        checkSingleDuplicate(person.record,
+          (typeof findNidCardForRecord === 'function'
+            ? findNidCardForRecord(person.record, person.isHead,
+                person.idx) : null),
+          { isHead: person.isHead, forceFresh: true })
+          .catch(() => ({ verdict: 'unverifiable' }))));
+      out.unverifiable = results.filter((r) => r
+        && r.verdict === 'unverifiable' && !r.skipped).length;
+    }
+    const current = (typeof state !== 'undefined' && state)
+      ? state.lastExtracted : null;
+    out.duplicates = current ? fcDuplicateKnown530(current) : [];
+  } catch (_) {
+    out.unverifiable = Math.max(out.unverifiable, 1);
+  }
+  return out;
+}
+// Hand-edit path: identity/DOB edit clears the note at once,
+// then one debounced check for the edited person only when the
+// new ID+DOB is complete and valid. Typing never requests.
+function scheduleDuplicateCheck530(record, isHead) {
+  if (!record) return;
+  const idx = (typeof state !== 'undefined' && state
+      && state.lastExtracted
+      && Array.isArray(state.lastExtracted.family_members))
+    ? state.lastExtracted.family_members.indexOf(record) : -1;
+  const card = (typeof findNidCardForRecord === 'function')
+    ? findNidCardForRecord(record, !!isHead, idx) : null;
+  paintDuplicateNote(card, record, null, { isHead: !!isHead });
+  const prev = duplicateScheduleTimers530.get(record);
+  if (prev) clearTimeout(prev);
+  duplicateScheduleTimers530.set(record, setTimeout(() => {
+    duplicateScheduleTimers530.delete(record);
+    if (typeof nidCheckEnabled === 'undefined'
+        || !nidCheckEnabled) return;
+    const identity = fcDuplicateIdentity530(record, !!isHead);
+    if (!identity.ok) return;
+    const liveIdx = (typeof state !== 'undefined' && state
+        && state.lastExtracted
+        && Array.isArray(state.lastExtracted.family_members))
+      ? state.lastExtracted.family_members.indexOf(record) : -1;
+    if (!isHead && liveIdx < 0) return;
+    if (isHead && !(typeof state !== 'undefined' && state
+        && state.lastExtracted
+        && state.lastExtracted.head === record)) return;
+    const liveCard = (typeof findNidCardForRecord === 'function')
+      ? findNidCardForRecord(record, !!isHead, liveIdx) : null;
+    void checkSingleDuplicate(record, liveCard,
+      { isHead: !!isHead });
+  }, 800));
+}
+// DUPLICATE_CHECK_END
+
+
 // (v4.9.102) Shared status-line tracker for both identity batches.
 // The NID and BRN batches run independently and concurrently, so they
 // share one count through `state`: while any check runs the top status
@@ -21436,6 +21949,7 @@ function saveSessionStateNow() {
       nidVerdicts: (typeof nidCheckVerdicts !== 'undefined') ? [...nidCheckVerdicts.entries()] : [],
       mobileVerdicts: (typeof mobileCheckVerdicts !== 'undefined') ? [...mobileCheckVerdicts.entries()] : [],
       benefitVerdicts: (typeof benefitVerdicts !== 'undefined') ? [...benefitVerdicts.entries()] : [],
+      duplicateVerdicts: (typeof duplicateVerdicts530 !== 'undefined') ? [...duplicateVerdicts530.entries()] : [],
       brnVerdicts: (typeof brnCheckVerdicts !== 'undefined') ? [...brnCheckVerdicts.entries()] : [],
       // (v4.9.104) The BRN name notes ride with the verdicts, so a
       // close + reopen re-shows them without re-checking.
@@ -26446,6 +26960,7 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
           const isHeadDob = !!(state.lastExtracted && state.lastExtracted.head === targetObj);
           invalidateVerdictOnDobEdit(targetObj, cardContainer, isHeadDob);
           clearAutoBenefitOnIdentityEdit(targetObj, isHeadDob);
+          if (typeof scheduleDuplicateCheck530 === 'function') scheduleDuplicateCheck530(targetObj, isHeadDob);
         }
         targetObj.age = calculateAgeYears(val);
         if (onUpdateMeta) onUpdateMeta();
@@ -26471,6 +26986,7 @@ function createFieldControl(f, targetObj, onUpdateMeta, cardContainer, onChange,
           && String(oldVal || '') !== String(val || '')) {
         clearAutoBenefitOnIdentityEdit(targetObj,
           !!(state.lastExtracted && state.lastExtracted.head === targetObj));
+        if (typeof scheduleDuplicateCheck530 === 'function') scheduleDuplicateCheck530(targetObj, !!(state.lastExtracted && state.lastExtracted.head === targetObj));
       }
       if (f.key === 'nid' || f.key === 'nid_or_brn') {
         toggleIdWarning(inputEl, targetObj, f.key);
@@ -35255,6 +35771,7 @@ function renderExtractedCards(data) {
         const isBrn = String(targetObj.doc_type || '').toUpperCase().trim() === 'BRN';
         if (isBrn) { checkSingleBrn(targetObj, card, { manual: true, isHead: !isMember }); checkSingleBenefit(targetObj, card, { manual: true, isHead: !isMember }); }
         else { checkSingleNid(targetObj, card, { manual: true, isHead: !isMember }); checkSingleBenefit(targetObj, card, { manual: true, isHead: !isMember }); }
+        if (typeof checkSingleDuplicate === 'function') checkSingleDuplicate(targetObj, card, { manual: true, isHead: !isMember });
       });
       // (v4.9.103) "Checking…" beside the Check button in the header
       // while this card's check runs — the verdict by the number stays,
@@ -35625,6 +36142,7 @@ function renderExtractedCards(data) {
       card.appendChild(det);
     }
     if (!opts.title && !opts.household && typeof paintBenefitNote === 'function') paintBenefitNote(card, targetObj, null);
+    if (!opts.title && !opts.household && typeof paintDuplicateNote === 'function') paintDuplicateNote(card, targetObj, null, { isHead: !isMember });
     return card;
   };
 
@@ -36935,6 +37453,7 @@ async function runExtraction() {
     runBrnBatchCheck(normalized);
     runMobileBatchCheck(normalized);
     runBenefitBatchCheck(normalized);
+    runDuplicateBatchCheck(normalized);
     if (typeof window.__fcScheduleHelperAutoCheck443 === 'function') {
       window.__fcScheduleHelperAutoCheck443('landing');
     }
@@ -42350,6 +42869,20 @@ function sendAutofillPayload(opts) {
       setStatus(msg522, 'err');
       return false;
     }
+    // (v4.9.530) Fresh known duplicate verdict stops exact
+    // before any fill/save/submit dispatch, naming the person.
+    // Toggle off runs no new check, but a known duplicate is a
+    // website rejection and still stops.
+    if (typeof fcDuplicateKnown530 === 'function') {
+      const dupKnown530 = fcDuplicateKnown530(state.lastExtracted);
+      if (dupKnown530.length) {
+        const msg530 = fcDuplicateStopText530(dupKnown530)
+          + ' Fix duplicate ID first. Not filled, saved or submitted.';
+        if (opts && opts.requestMode) failRequestProgressPopup('preparing', msg530);
+        setStatus(msg530, 'err');
+        return false;
+      }
+    }
   }
   sanitizeBenefitCardsInData(state.lastExtracted);
   if (state.lastExtracted.head && typeof syncHeadProfession === 'function') syncHeadProfession(state.lastExtracted.head);
@@ -43264,7 +43797,7 @@ async function fcNumberPressCheck516(gate, benefitPromise) {
   const headKey516 = gate ? gate.headKey : '';
   const generation516 = gate ? gate.generation : 0;
   if (typeof nidCheckEnabled === 'undefined' || !nidCheckEnabled) {
-    fcPressSummary516('নম্বর যাচাই: NID/BRN + Benefit যাচাই Off — '
+    fcPressSummary516('নম্বর যাচাই: NID/BRN + Benefit + Duplicate যাচাই Off — '
       + 'number auto-check skipped', 'idle');
     return { skipped: 'toggle-off' };
   }
@@ -43490,6 +44023,13 @@ async function fcRunGate513(gate, opts) {
       'benefit check', 25000,
       Promise.resolve().then(() => fcBenefitGate513(gate)),
       { timedOut515: true });
+    // (v4.9.530) Duplicate identity check in parallel with
+    // captcha/fill/benefit; a duplicate verdict fails the save
+    // gate exact, timeout/unverifiable never blocks.
+    const duplicatePromise530 = fcGateRace515(gate, 'duplicate',
+      'duplicate identity check', 25000,
+      Promise.resolve().then(() => fcDuplicateGate530(gate)),
+      { timedOut515: true, duplicates: [], unverifiable: 1 });
     // (v4.9.516) Number batches at once with captcha/gate;
     // advisory summary only, never a gate input.
     void fcNumberPressCheck516(gate, benefitPromise);
@@ -43500,11 +44040,11 @@ async function fcRunGate513(gate, opts) {
     const overallPromise = fcGateRace515(gate, 'overall',
       'save gate', 30000,
       Promise.all([offlinePromise, geminiPromise,
-        benefitPromise, imagesPromise]),
+        benefitPromise, imagesPromise, duplicatePromise530]),
       { timedOut515: true });
     const overall = await overallPromise;
     if (fcGate513 !== gate || gate.state !== 'pending') return;
-    let offline, gemini, benefit, images;
+    let offline, gemini, benefit, images, duplicate530;
     if (overall && overall.timedOut515) {
       // Resolve every still-pending input by its bounded rule.
       offline = await Promise.race([offlinePromise,
@@ -43515,10 +44055,13 @@ async function fcRunGate513(gate, opts) {
         Promise.resolve({ timedOut515: true })]);
       images = await Promise.race([imagesPromise,
         Promise.resolve({ timedOut515: true, failed: true })]);
+      duplicate530 = await Promise.race([duplicatePromise530,
+        Promise.resolve({ timedOut515: true, duplicates: [],
+          unverifiable: 1 })]);
     } else if (overall && overall.stopped477) {
       return;
     } else {
-      [offline, gemini, benefit, images] = overall;
+      [offline, gemini, benefit, images, duplicate530] = overall;
     }
     if (fcGate513 !== gate || gate.state !== 'pending') return;
     if ((fcAutofillStop494 && fcAutofillStop494.stopped)
@@ -43582,6 +44125,14 @@ async function fcRunGate513(gate, opts) {
         + 'Auto-Fill again for the current family.');
       return;
     }
+    if (duplicate530 && duplicate530.duplicates
+        && duplicate530.duplicates.length) {
+      fcFailGate513(gate,
+        fcDuplicateStopText530(duplicate530.duplicates)
+        + ' Filled only, nothing saved/submitted. Fix duplicate'
+        + ' ID first, then press Auto-Fill again.');
+      return;
+    }
     if (images && (images.timedOut515 || images.failed)) {
       gate.blobFailed = true;
     }
@@ -43621,6 +44172,11 @@ async function fcRunGate513(gate, opts) {
       setStatus('Benefit still unverifiable for '
         + benefit.stillUnverified
         + ' person(s) — website Verify popup decides.',
+        'idle', { force513: true });
+    } else if (duplicate530 && duplicate530.unverifiable) {
+      setStatus("Duplicate check could not verify for "
+        + duplicate530.unverifiable
+        + ' person(s) — continuing; website validation decides.',
         'idle', { force513: true });
     } else if (gemini.checkerMessage || gemini.device.message) {
       setStatus(gemini.checkerMessage || gemini.device.message,
@@ -43842,6 +44398,32 @@ async function triggerFormAutofillInner494(requestMode, resumeMeta, autofillMode
           || (pendingRequestResumeMeta
             && pendingRequestResumeMeta.draftId) || '' }));
     if (!checker477 || checker477.stopped477) return;
+  }
+  if (stopped()) return;
+  // (v4.9.530) Request duplicate gate, serial before dispatch:
+  // head + members parallel inside, duplicate stops exact
+  // naming the person, unverifiable continues non-blocking.
+  if (requestMode && typeof fcDuplicateGate530 === 'function') {
+    const dup477 = await fcAutofillStage477(
+      'duplicate identity check', 30000,
+      () => fcDuplicateGate530(null));
+    if (stopped() || (dup477 && dup477.stopped477)) return;
+    if (dup477 && dup477.duplicates && dup477.duplicates.length) {
+      const msg530 = fcDuplicateStopText530(dup477.duplicates)
+        + ' Fix duplicate ID first. Not filled, saved or submitted.';
+      failRequestProgressPopup('preparing', msg530);
+      setStatus(msg530, 'err');
+      return;
+    }
+    if (dup477 && dup477.timedOut477) {
+      setStatus("Duplicate check could not verify in time — "
+        + 'continuing; website validation decides.', 'idle');
+    } else if (dup477 && dup477.unverifiable) {
+      setStatus("Duplicate check could not verify for "
+        + dup477.unverifiable
+        + ' person(s) — continuing; website validation decides.',
+        'idle');
+    }
   }
   if (stopped()) return;
   // (v4.9.478) No MongoDB JSON save on Auto-Fill press:
@@ -44211,6 +44793,7 @@ function importExtractedJson(e) {
       generation: familyGeneration,
       pendingPullGeneration, pendingRequestAfterPull,
       benefitVerdicts: mapSnap407(typeof benefitVerdicts !== 'undefined' ? benefitVerdicts : null),
+      duplicateVerdicts: mapSnap407(typeof duplicateVerdicts530 !== 'undefined' ? duplicateVerdicts530 : null),
       nidVerdicts: mapSnap407(typeof nidCheckVerdicts !== 'undefined' ? nidCheckVerdicts : null),
       brnVerdicts: mapSnap407(typeof brnCheckVerdicts !== 'undefined' ? brnCheckVerdicts : null),
       mobileVerdicts: mapSnap407(typeof mobileCheckVerdicts !== 'undefined' ? mobileCheckVerdicts : null),
@@ -44360,6 +44943,9 @@ function importExtractedJson(e) {
       if (typeof runBenefitBatchCheck === 'function') {
         runBenefitBatchCheck(normalized);
       }
+      if (typeof runDuplicateBatchCheck === 'function') {
+        runDuplicateBatchCheck(normalized);
+      }
       if (typeof window.__fcScheduleHelperAutoCheck443 === 'function') {
         window.__fcScheduleHelperAutoCheck443('landing');
       }
@@ -44404,6 +44990,7 @@ function importExtractedJson(e) {
         } catch (_) {}
       };
       restoreMap407(typeof benefitVerdicts !== 'undefined' ? benefitVerdicts : null, importSnapshot.benefitVerdicts);
+      restoreMap407(typeof duplicateVerdicts530 !== 'undefined' ? duplicateVerdicts530 : null, importSnapshot.duplicateVerdicts);
       restoreMap407(typeof nidCheckVerdicts !== 'undefined' ? nidCheckVerdicts : null, importSnapshot.nidVerdicts);
       restoreMap407(typeof brnCheckVerdicts !== 'undefined' ? brnCheckVerdicts : null, importSnapshot.brnVerdicts);
       restoreMap407(typeof mobileCheckVerdicts !== 'undefined' ? mobileCheckVerdicts : null, importSnapshot.mobileVerdicts);
