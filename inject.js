@@ -257,7 +257,7 @@
   // direct GET /captcha + one immediate form capture (first valid
   // wins; direct verify even on form page, programme-empty cannot
   // block captcha), captcha Refresh/Ask Again, popup Stop route.
-  const FC_INJECT_ACTUAL_VERSION = 'v385';
+  const FC_INJECT_ACTUAL_VERSION = 'v386';
   // (v130) Transition shim: this file is always fetched fresh
   // (cache-busted), while bookmarklet.js/sidepanel.js can be a
   // cached older pair whose exact-equality gate expects its own
@@ -14020,6 +14020,12 @@
       if (!missing474.includes(m474)) missing474.push(m474);
     }
     const requestMode474 = !!(payload && payload._fcRequestMode);
+    // (v4.9.531) Capture the pre-existing tick before any
+    // write: an incomplete/gate-failed Request evaluation
+    // leaves the checkbox exactly as the user/website has it.
+    const preTicked531 = (typeof consentStatus === 'function'
+      ? consentStatus(vmHead, allVms, headTarget) === 'checked'
+      : !!(vmHead && Number(vmHead.isDeclarationConsented) === 1));
     consentContext = { targetMemberList, counts: counts474,
       defs: defs474, extras: extras474, payload,
       proof490: proof474, at: Date.now(),
@@ -14060,28 +14066,51 @@
       if (/photo|signature|house image|house_image|cash usage|cash total|^cash\b/i
           .test(m474)) addSubmitBlock474(m474);
     });
+    if (requestMode474 && missing474.length) {
+      // (v4.9.531) Request incomplete: completeness proof still
+      // blocks finalize exact, but the checkbox is left exactly
+      // as the user/website has it — a pre-existing tick is
+      // never removed, an unticked box is never ticked.
+      consentManualUntick = false;
+      fcExpandConsentSection471(allVms);
+      return { version: FC_INJECT_VERSION, success: false,
+        consent: 'blocked', consentMissing: missing474,
+        consentAdvisory: advisory474,
+        consentSubmitBlock514: submitBlock474,
+        consentGate471: null, proof490: proof474,
+        message: 'Incomplete: Halnagad consent not '
+          + 'auto-ticked — missing: ' + missing474.join('; ')
+          + '. Existing tick left as-is; finalize blocked. '
+          + 'Fix and press Auto-Fill to resume. '
+          + 'Submit is manual.' };
+    }
     applyConsentValue(vmHead, allVms, headTarget, true);
     consentManualUntick = false;
     fcExpandConsentSection471(allVms);
     const gate474 = await fcVerifyConsentGate471(
       vmHead, allVms, headTarget);
     proof474.consentGate = gate474;
-    if (requestMode474 && (missing474.length || !gate474.ok)) {
-      // Request Draft/Submit/Tab View unchanged: completeness
-      // proof still gates the tick/finalize path exact.
-      applyConsentValue(vmHead, allVms, headTarget, false);
+    if (requestMode474 && !gate474.ok) {
+      // (v4.9.531) Request gate failure: warn exact, finalize
+      // blocked. A pre-existing tick stays; only the tick this
+      // evaluation itself just set is removed.
+      if (!preTicked531) {
+        applyConsentValue(vmHead, allVms, headTarget, false);
+      }
       consentManualUntick = false;
-      const reqMissing474 = missing474.length ? missing474
-        : ['Consent gate: ' + gate474.reason];
+      const reqMissing474 = ['Consent gate: ' + gate474.reason];
       return { version: FC_INJECT_VERSION, success: false,
         consent: 'blocked', consentMissing: reqMissing474,
         consentAdvisory: advisory474,
         consentSubmitBlock514: submitBlock474,
         consentGate471: gate474, proof490: proof474,
-        message: 'Incomplete: Halnagad consent not ticked — '
-          + 'missing: ' + reqMissing474.join('; ')
-          + '. Fix and press Auto-Fill to resume. '
-          + 'Submit is manual.' };
+        message: 'Incomplete: Halnagad consent gate failed — '
+          + gate474.reason + '. '
+          + (preTicked531
+            ? 'Existing tick left as-is; '
+            : 'Consent not ticked; ')
+          + 'finalize blocked. Fix and press Auto-Fill to '
+          + 'resume. Submit is manual.' };
     }
     if (!gate474.ok) {
       addSubmitBlock474('Consent gate: ' + gate474.reason);
@@ -19966,10 +19995,11 @@
           : consent516 === 'pending-verification'
             ? 'Consent evaluated after save-gate block: pending '
               + 'NID verification'
-            : 'Consent evaluated after save-gate block: tick '
-              + 'removed — missing: '
+            : 'Consent evaluated after save-gate block: not '
+              + 'auto-ticked — missing: '
               + (consentMissing516.join('; ')
-                || 'exact proof incomplete');
+                || 'exact proof incomplete')
+              + '. Existing tick left as-is';
         const out = { ...(consentDetail516 || {}),
           version: FC_INJECT_VERSION, success: false,
           autofillMode428: 'tab-auto', tabKey428: 'consent',
@@ -22643,6 +22673,7 @@
       let consentWant = consentEvaluate && !preVerifyConsent
         && consentMissing.length === 0;
       let consentGate471 = null;
+      let consentGateFailed531 = false;
       if (consentEvaluate) {
         const pendingPhoto = !!(photoResults && (photoResults.pendingVerification || photoResults.deferred));
         consentContext = { targetMemberList, counts, defs, extras: consentExtras, payload, proof490, at: Date.now(),
@@ -22654,10 +22685,18 @@
         fcActiveWatcherBinding = consentContext.binding;
         // (v4.9.528) Fresh one-time evaluation supersedes an
         // earlier manual untick; a manual untick after this
-        // evaluation is recorded and stands against heal.
+        // evaluation is recorded and stands against heal. In
+        // an incomplete evaluation nothing is written, so a
+        // manual untick stands there too.
         consentManualUntick = false;
         if (!preVerifyConsent) {
-          applyConsentValue(vmHead,allVms,headTarget,consentWant);
+          // (v4.9.531) Complete proof auto-ticks; incomplete
+          // proof writes nothing — the checkbox
+          // stays exactly as the user/website has it (a
+          // website-only addition cannot force-untick).
+          if (consentWant) {
+            applyConsentValue(vmHead,allVms,headTarget,true);
+          }
           // (v4.9.471) Expand consent section and prove the
           // real gate: checkbox checked + Submit enabled.
           // Failure is exact missing, never false complete.
@@ -22666,8 +22705,10 @@
             consentGate471 = await fcVerifyConsentGate471(
               vmHead, allVms, headTarget);
             if (!consentGate471.ok) {
+              // (v4.9.531) Gate failure warns exact and blocks
+              // success/submit, but never removes the tick.
               consentWant = false;
-              applyConsentValue(vmHead,allVms,headTarget,false);
+              consentGateFailed531 = true;
               consentMissing.push('Consent gate: '
                 + consentGate471.reason);
             } else if (proof490) {
@@ -22676,7 +22717,7 @@
           }
         }
       }
-      const consentNote=fcHalForm?' Consent: auto-ticks on the halnagad consent tab when complete.':(!consentEvaluate?'':(preVerifyConsent?' Consent: pending NID verification — will evaluate after Verify and photo upload.':(consentWant?' Consent tick: auto-ticked (all sections proven on page, Submit enabled; filled on page, not server-verified).':(' Consent tick removed — missing: '+consentMissing.join('; ')+'.')))); const cashNote = (cashUsage.filled ? ` Cash usage: ${cashUsage.total} Tk across ${cashUsage.filled} categor${cashUsage.filled === 1 ? 'y' : 'ies'}.` : '')+((cashUsage.warnings&&cashUsage.warnings.length)?' '+cashUsage.warnings.join('; ')+'.':'');
+      const consentNote=fcHalForm?' Consent: auto-ticks on the halnagad consent tab when complete.':(!consentEvaluate?'':(preVerifyConsent?' Consent: pending NID verification — will evaluate after Verify and photo upload.':(consentWant?' Consent tick: auto-ticked (all sections proven on page, Submit enabled; filled on page, not server-verified).':(consentGateFailed531?(' Consent tick left as-is — consent gate: '+(consentGate471&&consentGate471.reason)+'. Submit blocked.'):(' Consent not auto-ticked — missing: '+consentMissing.join('; ')+'. Existing tick left as-is.'))))); const cashNote = (cashUsage.filled ? ` Cash usage: ${cashUsage.total} Tk across ${cashUsage.filled} categor${cashUsage.filled === 1 ? 'y' : 'ies'}.` : '')+((cashUsage.warnings&&cashUsage.warnings.length)?' '+cashUsage.warnings.join('; ')+'.':'');
       // (v60) Correction landing: a correction counts as applied only
       // when the form actually holds the corrected value afterwards
       // (head form AND head/member row). The panel clears only the
@@ -22728,9 +22769,14 @@
                 : consentWant
                   ? 'Consent: ticked (Submit enabled; this note '
                     + 'alone does not mean saved/submitted)'
-                  : 'Consent: tick removed — missing: '
-                    + (consentMissing.join('; ')
-                      || 'exact proof incomplete'),
+                  : consentGateFailed531
+                    ? 'Consent: tick left as-is — consent gate: '
+                      + (consentGate471 && consentGate471.reason)
+                      + '. Submit blocked'
+                    : 'Consent: not auto-ticked — missing: '
+                      + (consentMissing.join('; ')
+                        || 'exact proof incomplete')
+                      + '. Existing tick left as-is',
           consentGate471,
           earlyDraft465,
           draftId: String((earlyDraft465 && earlyDraft465.draftId)

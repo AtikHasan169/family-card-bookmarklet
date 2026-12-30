@@ -999,8 +999,11 @@ function fcConsentOutcome516(detail) {
       + 'does not mean saved/submitted)';
   }
   if (d.consent === 'blocked') {
-    return 'Consent: tick removed — missing: '
-      + (missing.join('; ') || 'exact proof incomplete');
+    // (v4.9.531) Incomplete/gate/manual: tick left as-is,
+    // never reported as removed.
+    return 'Consent: not auto-ticked — missing: '
+      + (missing.join('; ') || 'exact proof incomplete')
+      + '. Existing tick left as-is';
   }
   if (d.consent === 'pending-verification') {
     return 'Consent: pending NID verification — evaluates '
@@ -1050,7 +1053,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.530-live';
+const CURRENT_VERSION_TAG = 'v4.9.531-live';
 // (v4.9.243) Cross-Chrome-tab panel data (bookmarklet session
 // publish/seed); injector requirement unchanged from v4.9.242.
 // (v4.9.248) The panel requires injector v125. The bookmarklet
@@ -1059,7 +1062,7 @@ const CURRENT_VERSION_TAG = 'v4.9.530-live';
 // after an update — even when a bfcache/SPA restore resurrects
 // the old closure. The banner shows only while the replacement
 // is still loading.
-const EXPECTED_INJECTOR_VERSION = 'v385';
+const EXPECTED_INJECTOR_VERSION = 'v386';
 
 
 let injectorVersionKnown = '';
