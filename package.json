@@ -1,0 +1,11 @@
+{
+  "name": "family-card-bookmarklet",
+  "version": "4.9.532",
+  "private": true,
+  "description": "Family Card Pro bookmarklet edition with zero-dependency build minifier and upstream Vue snapshot tests",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "snapshot": "node scripts/capture-upstream-snapshot.mjs",
+    "test": "node --test tests/snapshot.test.mjs"
+  }
+}

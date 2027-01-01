@@ -18,7 +18,7 @@
   // every panel/inject release instead of Date.now() on every open,
   // so the browser cache can serve the panel. The panel's Update
   // button fetches fresh and reloads to the new ?v= URL.
-  const FC_PANEL_VERSION = '4.9.531';
+  const FC_PANEL_VERSION = '4.9.532';
   const FC_HELPER_VERSION = 'helper-v78';
   const panelUrl = new URL('sidepanel.html?v=' + FC_PANEL_VERSION
     + '&parent=' + encodeURIComponent(location.origin), baseUrl).href;
@@ -39,7 +39,9 @@
     if (prev) {
       if (prev.pageInfoInterval) clearInterval(prev.pageInfoInterval);
       if (prev.claimInterval) clearInterval(prev.claimInterval);
+      if (prev.heartbeatInterval) clearInterval(prev.heartbeatInterval);
       try { if (prev.claimChannel) prev.claimChannel.close(); } catch (e) {}
+      try { if (prev.heartbeatChannel) prev.heartbeatChannel.close(); } catch (e) {}
       (prev.timeouts || []).forEach((t) => clearTimeout(t));
       (prev.listeners || []).forEach(([type, fn]) => {
         try { window.removeEventListener(type, fn); } catch (e) {}
@@ -47,7 +49,8 @@
     }
   } catch (e) {}
   const fcState = { pageInfoInterval: 0, claimInterval: 0,
-    claimChannel: null, panelTabId: '', claimInstance: '',
+    heartbeatInterval: 0, claimChannel: null, heartbeatChannel: null,
+    panelTabId: '', claimInstance: '',
     timeouts: [], listeners: [] };
   window.__FC_BOOKMARKLET_STATE__ = fcState;
   function fcOnWindow(type, fn) {
@@ -1555,9 +1558,10 @@
       } catch (e) {}
     };
     fcBeat519();
-    setInterval(fcBeat519, 3000);
+    fcState.heartbeatInterval = setInterval(fcBeat519, 3000);
     if (typeof BroadcastChannel !== 'undefined') {
       const fcBc519 = new BroadcastChannel('fc-pro-tab-519');
+      fcState.heartbeatChannel = fcBc519;
       fcBc519.onmessage = (ev) => {
         const d = ev && ev.data;
         if (!d || d.id === fcTabId519) return;
@@ -1572,7 +1576,7 @@
       };
       fcBc519.postMessage({ type: 'ping', id: fcTabId519 });
     }
-    window.addEventListener('storage', (ev) => {
+    fcOnWindow('storage', (ev) => {
       if (!ev || ev.key !== 'fc_pro_tab_heartbeat519') return;
       try {
         const v = JSON.parse(ev.newValue || '{}');
