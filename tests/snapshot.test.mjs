@@ -9,8 +9,7 @@ import { execFileSync } from 'node:child_process';
 const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
 const JS_FILES = ['bookmarklet.js', 'fc-core.js', 'helper.js', 'inject.js', 'sidepanel.js'];
 
-function loadCoreSandbox() {
-  const coreSrc = fs.readFileSync(path.join(ROOT, 'fc-core.js'), 'utf8');
+function makeBrowserSandbox(extra = {}) {
   const storage = new Map();
   const sandbox = {
     window: null,
@@ -22,8 +21,14 @@ function loadCoreSandbox() {
     JSON,
     Map,
     Set,
+    Number,
+    String,
+    Object,
+    Array,
+    RegExp,
     Promise,
     URL,
+    AbortController,
     localStorage: {
       getItem: (k) => (storage.has(k) ? storage.get(k) : null),
       setItem: (k, v) => storage.set(k, String(v)),
@@ -31,41 +36,54 @@ function loadCoreSandbox() {
     },
     setTimeout,
     clearTimeout,
+    ...extra,
   };
   sandbox.window = sandbox;
   sandbox.self = sandbox;
   sandbox.globalThis = sandbox;
   vm.createContext(sandbox);
-  vm.runInContext(coreSrc, sandbox, { filename: 'fc-core.js' });
   return sandbox;
 }
 
-function loadPanel429Sandbox(mockFetch, statusLog) {
-  const spSrc = fs.readFileSync(path.join(ROOT, 'sidepanel.js'), 'utf8');
+function loadCoreSandbox(fromDist = false) {
+  const p = fromDist ? path.join(ROOT, 'dist', 'fc-core.js') : path.join(ROOT, 'fc-core.js');
+  const coreSrc = fs.readFileSync(p, 'utf8');
+  const sandbox = makeBrowserSandbox();
+  vm.runInContext(coreSrc, sandbox, { filename: fromDist ? 'dist/fc-core.js' : 'fc-core.js' });
+  return sandbox;
+}
+
+function loadPanel429Sandbox(mockFetch, statusLog, fromDist = false) {
+  const p = fromDist ? path.join(ROOT, 'dist', 'sidepanel.js') : path.join(ROOT, 'sidepanel.js');
+  const spSrc = fs.readFileSync(p, 'utf8');
   const start = spSrc.indexOf('const FC_429_STATE =');
   const end = spSrc.indexOf('async function deviceFetch(', start);
   assert.ok(start > 0 && end > start, 'Shared 429 block must exist in sidepanel.js');
   const block = spSrc.slice(start, end);
 
-  const sandbox = {
-    window: null,
+  const sandbox = makeBrowserSandbox({
     fetch: mockFetch,
-    AbortController,
-    Date,
-    Math,
-    JSON,
-    Number,
-    String,
-    Object,
-    Promise,
-    setTimeout,
-    clearTimeout,
     setStatus: (msg, mode) => { if (statusLog) statusLog.push({ msg, mode }); },
-  };
-  sandbox.window = sandbox;
-  vm.createContext(sandbox);
-  vm.runInContext(block, sandbox, { filename: 'sidepanel-429.js' });
+  });
+  vm.runInContext(block, sandbox, { filename: fromDist ? 'dist/sidepanel-429.js' : 'sidepanel-429.js' });
   return sandbox.__FC_PANEL_429__;
+}
+
+function extractFunctionSource(src, fnName) {
+  const sig = `function ${fnName}(`;
+  const idx = src.indexOf(sig);
+  assert.ok(idx >= 0, `Could not locate ${sig}`);
+  let depth = 0;
+  let started = false;
+  for (let i = idx; i < src.length; i++) {
+    const ch = src[i];
+    if (ch === '{') { depth++; started = true; }
+    else if (ch === '}') {
+      depth--;
+      if (started && depth === 0) return src.slice(idx, i + 1);
+    }
+  }
+  throw new Error(`Unterminated function ${fnName}`);
 }
 
 test('all source JS files pass Node syntax check', () => {
@@ -97,7 +115,7 @@ test('all built dist JS files exist, are smaller than source, and pass Node synt
 });
 
 test('bookmarklet.js cleanly tracks and tears down v519 heartbeat interval, BroadcastChannel, and storage listener', () => {
-  const bm = fs.readFileSync(path.join(ROOT, 'bookmarklet.js'), 'utf8');
+  const bm = fs.readFileSync(path.join(ROOT, 'dist', 'bookmarklet.js'), 'utf8');
   assert.match(bm, /prev\.heartbeatInterval\)\s*clearInterval\(prev\.heartbeatInterval\)/, 'teardown must clear prev.heartbeatInterval');
   assert.match(bm, /prev\.heartbeatChannel\)\s*prev\.heartbeatChannel\.close\(\)/, 'teardown must close prev.heartbeatChannel');
   assert.match(bm, /fcState\.heartbeatInterval\s*=\s*setInterval\(fcBeat519/, 'fcBeat519 interval must be registered in fcState');
@@ -106,42 +124,40 @@ test('bookmarklet.js cleanly tracks and tears down v519 heartbeat interval, Broa
   assert.match(bm, /fcOnWindow\(\s*['"]storage['"]/, 'storage listener must be registered via fcOnWindow');
 });
 
-test('all 4 version tracks (panel, core, helper, inject) are synchronized across files', () => {
-  const bm = fs.readFileSync(path.join(ROOT, 'bookmarklet.js'), 'utf8');
-  const html = fs.readFileSync(path.join(ROOT, 'sidepanel.html'), 'utf8');
-  const sp = fs.readFileSync(path.join(ROOT, 'sidepanel.js'), 'utf8');
-  const core = fs.readFileSync(path.join(ROOT, 'fc-core.js'), 'utf8');
-  const inj = fs.readFileSync(path.join(ROOT, 'inject.js'), 'utf8');
-  const hlp = fs.readFileSync(path.join(ROOT, 'helper.js'), 'utf8');
+test('all 4 version tracks (panel, core, helper, inject) are synchronized across source and dist files', () => {
+  for (const base of [ROOT, path.join(ROOT, 'dist')]) {
+    const bm = fs.readFileSync(path.join(base, 'bookmarklet.js'), 'utf8');
+    const html = fs.readFileSync(path.join(base, 'sidepanel.html'), 'utf8');
+    const sp = fs.readFileSync(path.join(base, 'sidepanel.js'), 'utf8');
+    const core = fs.readFileSync(path.join(base, 'fc-core.js'), 'utf8');
+    const inj = fs.readFileSync(path.join(base, 'inject.js'), 'utf8');
+    const hlp = fs.readFileSync(path.join(base, 'helper.js'), 'utf8');
 
-  // 1. Panel version
-  const pm = bm.match(/FC_PANEL_VERSION\s*=\s*'([^']+)'/);
-  assert.ok(pm, 'FC_PANEL_VERSION not found in bookmarklet.js');
-  const panelVer = pm[1];
-  assert.ok(html.includes(`'${panelVer}'`), `sidepanel.html fallback version must match ${panelVer}`);
-  assert.ok(sp.includes(`'v${panelVer}-live'`), `sidepanel.js CURRENT_VERSION_TAG must match v${panelVer}-live`);
+    const pm = bm.match(/FC_PANEL_VERSION\s*=\s*'([^']+)'/);
+    assert.ok(pm, 'FC_PANEL_VERSION not found in bookmarklet.js');
+    const panelVer = pm[1];
+    assert.ok(html.includes(`'${panelVer}'`), `sidepanel.html fallback version must match ${panelVer}`);
+    assert.ok(sp.includes(`'v${panelVer}-live'`), `sidepanel.js CURRENT_VERSION_TAG must match v${panelVer}-live`);
 
-  // 2. Core version
-  const cm = core.match(/FC_CORE_VERSION\s*=\s*'([^']+)'/);
-  assert.ok(cm, 'FC_CORE_VERSION not found in fc-core.js');
-  const coreVer = cm[1];
-  assert.ok(bm.includes(`'${coreVer}'`), `bookmarklet.js FC_CORE_VERSION must match ${coreVer}`);
-  assert.ok(html.includes(coreVer), `sidepanel.html must load ${coreVer}`);
-  assert.ok(inj.includes(coreVer), `inject.js fallback loader must match ${coreVer}`);
+    const cm = core.match(/FC_CORE_VERSION\s*=\s*'([^']+)'/);
+    assert.ok(cm, 'FC_CORE_VERSION not found in fc-core.js');
+    const coreVer = cm[1];
+    assert.ok(bm.includes(`'${coreVer}'`), `bookmarklet.js FC_CORE_VERSION must match ${coreVer}`);
+    assert.ok(html.includes(coreVer), `sidepanel.html must load ${coreVer}`);
+    assert.ok(inj.includes(coreVer), `inject.js fallback loader must match ${coreVer}`);
 
-  // 3. Helper version
-  const hm = hlp.match(/var HELPER_VERSION\s*=\s*'([^']+)'/);
-  assert.ok(hm, 'HELPER_VERSION not found in helper.js');
-  assert.ok(bm.includes(`'${hm[1]}'`), `bookmarklet.js FC_HELPER_VERSION must match ${hm[1]}`);
+    const hm = hlp.match(/var HELPER_VERSION\s*=\s*'([^']+)'/);
+    assert.ok(hm, 'HELPER_VERSION not found in helper.js');
+    assert.ok(bm.includes(`'${hm[1]}'`), `bookmarklet.js FC_HELPER_VERSION must match ${hm[1]}`);
 
-  // 4. Inject version (prevents mixed old-injector reuse on already-open pages)
-  const imActual = inj.match(/const FC_INJECT_ACTUAL_VERSION\s*=\s*'(v\d+)'/);
-  const imBm = bm.match(/const FC_EXPECTED_INJECTOR_VERSION\s*=\s*'(v\d+)'/);
-  const imSp = sp.match(/const EXPECTED_INJECTOR_VERSION\s*=\s*'(v\d+)'/);
-  assert.ok(imActual && imBm && imSp, 'Inject version constants must exist in inject.js, bookmarklet.js, and sidepanel.js');
-  assert.equal(imActual[1], imBm[1], 'bookmarklet.js FC_EXPECTED_INJECTOR_VERSION must match inject.js');
-  assert.equal(imActual[1], imSp[1], 'sidepanel.js EXPECTED_INJECTOR_VERSION must match inject.js');
-  assert.ok(Number(imActual[1].slice(1)) >= 388, `Inject version (${imActual[1]}) must be >= v388 so v386/v387 pages replace the old injector`);
+    const imActual = inj.match(/const FC_INJECT_ACTUAL_VERSION\s*=\s*'(v\d+)'/);
+    const imBm = bm.match(/const FC_EXPECTED_INJECTOR_VERSION\s*=\s*'(v\d+)'/);
+    const imSp = sp.match(/const EXPECTED_INJECTOR_VERSION\s*=\s*'(v\d+)'/);
+    assert.ok(imActual && imBm && imSp, 'Inject version constants must exist');
+    assert.equal(imActual[1], imBm[1]);
+    assert.equal(imActual[1], imSp[1]);
+    assert.ok(Number(imActual[1].slice(1)) >= 389, `Inject version (${imActual[1]}) must be >= v389`);
+  }
 });
 
 test('offline manifest JSON files match exact byte sizes and SHA-256 hashes', () => {
@@ -164,71 +180,132 @@ test('upstream Vue snapshot has all critical Family Card form fields, routes, an
   const snapPath = path.join(ROOT, 'tests', 'fixtures', 'upstream-vue-snapshot.json');
   assert.ok(fs.existsSync(snapPath), 'upstream-vue-snapshot.json fixture missing (run pnpm snapshot)');
   const snap = JSON.parse(fs.readFileSync(snapPath, 'utf8'));
-  const inj = fs.readFileSync(path.join(ROOT, 'inject.js'), 'utf8');
+  const inj = fs.readFileSync(path.join(ROOT, 'dist', 'inject.js'), 'utf8');
 
-  assert.equal(snap.hasProgramId24Default, true, 'Upstream Family Card program_id=24 default should be present');
-  assert.ok(snap.routes.includes('/online-application-family-card'), 'Main Family Card route must exist upstream');
-  assert.deepEqual(snap.criticalKeysMissing, [], `Missing upstream form keys: ${snap.criticalKeysMissing.join(', ')}`);
-  assert.deepEqual(snap.criticalMethodsMissing, [], `Missing upstream hydration methods: ${snap.criticalMethodsMissing.join(', ')}`);
+  assert.equal(snap.hasProgramId24Default, true);
+  assert.ok(snap.routes.includes('/online-application-family-card'));
+  assert.deepEqual(snap.criticalKeysMissing, []);
+  assert.deepEqual(snap.criticalMethodsMissing, []);
 
   const injRoutes = Array.from(new Set(inj.match(/\/online-application-family-card(?:\/[a-z-]+)?/g) || []));
   for (const r of injRoutes) {
     assert.ok(
       snap.routes.some((ur) => ur === r || ur.startsWith(r + '/')),
-      `Route referenced in inject.js missing from upstream snapshot: ${r}`
+      `Route referenced in dist/inject.js missing from upstream snapshot: ${r}`
     );
   }
 });
 
-test('shared income, abroad-country, profession-alias, and marital helpers are deduplicated into fc-core.js', () => {
+test('shared helpers are deduplicated into fc-core.js and work identically in minified dist/fc-core.js', () => {
   const inj = fs.readFileSync(path.join(ROOT, 'inject.js'), 'utf8');
   const sp = fs.readFileSync(path.join(ROOT, 'sidepanel.js'), 'utf8');
   const sharedFns = [
-    'normalizeProfessionAlias',
-    'professionAliasDef',
-    'professionAliasIncomeMid',
-    'incomeForProfession',
-    'incomeRollStepFor',
-    'incomeRangeFor',
-    'rollIncome',
-    'incomeGuessForProfession',
-    'isGuessedIncome',
-    'incomeForHeadProfession',
-    'incomeGuessForHeadProfession',
-    'incomeGuessForHeadDomestic',
-    'normalizeAbroadCountry',
-    'abroadCountryIncomeMid',
-    'maritalIdForGender',
+    'normalizeProfessionAlias', 'professionAliasDef', 'professionAliasIncomeMid',
+    'incomeForProfession', 'incomeRollStepFor', 'incomeRangeFor', 'rollIncome',
+    'incomeGuessForProfession', 'isGuessedIncome', 'incomeForHeadProfession',
+    'incomeGuessForHeadProfession', 'incomeGuessForHeadDomestic',
+    'normalizeAbroadCountry', 'abroadCountryIncomeMid', 'maritalIdForGender',
   ];
   for (const fn of sharedFns) {
     const rx = new RegExp(`^\\s*(?:async\\s+)?function\\s+${fn}\\s*\\(`, 'm');
     assert.doesNotMatch(inj, rx, `${fn} should not be duplicated in inject.js`);
     assert.doesNotMatch(sp, rx, `${fn} should not be duplicated in sidepanel.js`);
   }
+
+  for (const fromDist of [false, true]) {
+    const core = loadCoreSandbox(fromDist);
+    assert.equal(core.maritalIdForGender(103, null), 103);
+    assert.equal(core.maritalIdForGender(103, ''), 103);
+    assert.equal(core.maritalIdForGender(103, 24), 103);
+    assert.equal(core.maritalIdForGender(103, 23), 276);
+    assert.equal(core.maritalIdForGender(103, 'male'), 276);
+    assert.equal(core.maritalIdForGender(276, 24), 103);
+    assert.equal(core.maritalIdForGender(276, null), 276);
+
+    assert.equal(core.normalizeAbroadCountry('saudi'), 'saudi');
+    assert.equal(core.normalizeAbroadCountry('Saudi Arabia'), 'saudi');
+    assert.equal(core.normalizeAbroadCountry('সৌদি আরব'), 'saudi');
+    assert.equal(core.normalizeAbroadCountry('Unknown Land'), 'other');
+    assert.equal(core.abroadCountryIncomeMid({ is_abroad: 1, age: 30, abroad_country: 'Saudi Arabia' }), 420000);
+    assert.equal(core.abroadCountryIncomeMid({ is_abroad: 1, age: 12, abroad_country: 'saudi' }), 0);
+    const childDobYear = new Date().getFullYear() - 10;
+    assert.equal(core.abroadCountryIncomeMid({ is_abroad: 1, dob: `${childDobYear}-05-10`, abroad_country: 'Saudi Arabia' }), 0);
+  }
 });
 
-test('fc-core.js behavioral checks: maritalIdForGender, abroadCountryIncomeMid, and income helpers', () => {
-  const core = loadCoreSandbox();
+test('Blocker #4 regression: dist/fc-core.js (core-v13) hot-reloads cleanly on top of an already-open core-v11 page without SyntaxError', () => {
+  const sandbox = makeBrowserSandbox();
+  // Simulate an already-open v531 page that executed top-level const declarations from core-v11
+  vm.runInContext(`
+    const FC_CORE_VERSION = 'core-v11';
+    window.FC_CORE_VERSION = FC_CORE_VERSION;
+    const PROFESSION_INCOME = { 109: 0 };
+    const ABROAD_COUNTRY_INCOME = { saudi: 420000, other: 240000 };
+    let HEAD_DOMESTIC_INCOME = 55000;
+  `, sandbox, { filename: 'simulated-core-v11.js' });
 
-  assert.equal(core.maritalIdForGender(103, null), 103);
-  assert.equal(core.maritalIdForGender(103, ''), 103);
-  assert.equal(core.maritalIdForGender(103, 24), 103);
-  assert.equal(core.maritalIdForGender(103, 23), 276);
-  assert.equal(core.maritalIdForGender(103, 'male'), 276);
-  assert.equal(core.maritalIdForGender(276, 24), 103);
-  assert.equal(core.maritalIdForGender(276, null), 276);
+  assert.equal(sandbox.window.FC_CORE_VERSION, 'core-v11');
 
-  assert.equal(core.normalizeAbroadCountry('saudi'), 'saudi');
-  assert.equal(core.normalizeAbroadCountry('Saudi Arabia'), 'saudi');
-  assert.equal(core.normalizeAbroadCountry('সৌদি আরব'), 'saudi');
-  assert.equal(core.normalizeAbroadCountry('Unknown Land'), 'other');
-  assert.equal(core.abroadCountryIncomeMid({ is_abroad: 1, age: 30, abroad_country: 'Saudi Arabia' }), 420000);
-  assert.equal(core.abroadCountryIncomeMid({ is_abroad: 1, age: 12, abroad_country: 'saudi' }), 0);
-  const childDobYear = new Date().getFullYear() - 10;
-  assert.equal(core.abroadCountryIncomeMid({ is_abroad: 1, dob: `${childDobYear}-05-10`, abroad_country: 'Saudi Arabia' }), 0);
+  const distCoreSrc = fs.readFileSync(path.join(ROOT, 'dist', 'fc-core.js'), 'utf8');
+  assert.doesNotThrow(
+    () => vm.runInContext(distCoreSrc, sandbox, { filename: 'dist/fc-core.js' }),
+    'dist/fc-core.js must not throw SyntaxError when loaded on a core-v11 page'
+  );
+  assert.equal(sandbox.window.FC_CORE_VERSION, 'core-v13', 'window.FC_CORE_VERSION must update to core-v13');
+  assert.equal(typeof sandbox.window.maritalIdForGender, 'function');
+  assert.equal(typeof sandbox.window.abroadCountryIncomeMid, 'function');
+  assert.equal(sandbox.window.maritalIdForGender(103, null), 103);
+  assert.equal(sandbox.window.abroadCountryIncomeMid({ is_abroad: 1, age: 30, abroad_country: 'Saudi Arabia' }), 420000);
 });
 
-test('shared panel 429 handler: reads retry_after, shows countdown, gates parallel bursts, and preserves captcha token body on retry', async () => {
+test('Blocker #2 & #3 regressions in dist/sidepanel.js: 429 never accepted as benefit/duplicate verdict, abroad import normalizes labels', () => {
+  const distSp = fs.readFileSync(path.join(ROOT, 'dist', 'sidepanel.js'), 'utf8');
+
+  // Blocker #2: execute classifyBenefitResult & classifyDuplicateResult530 directly from dist/sidepanel.js
+  const fnBenefit = extractFunctionSource(distSp, 'classifyBenefitResult');
+  const fnDup = extractFunctionSource(distSp, 'classifyDuplicateResult530');
+  const sandbox = makeBrowserSandbox({
+    benefitFailureReason: (inp) => `HTTP ${inp.status}`,
+  });
+  vm.runInContext(fnBenefit + '\n' + fnDup, sandbox, { filename: 'dist/sidepanel-classifiers.js' });
+
+  const b429 = sandbox.classifyBenefitResult({
+    status: 429,
+    payload: { data: { current_program: { name_en: 'Old Age Allowance', status: 1 } } },
+  });
+  assert.equal(b429.verdict, 'unverifiable', 'classifyBenefitResult must reject HTTP 429 as unverifiable');
+  assert.equal(b429.status, 429);
+
+  const d429 = sandbox.classifyDuplicateResult530({
+    status: 429,
+    payload: { is_duplicate: false, message: 'Too Many Attempts' },
+  });
+  assert.equal(d429.verdict, 'unverifiable', 'classifyDuplicateResult530 must reject HTTP 429 as unverifiable');
+  assert.equal(d429.status, 429);
+
+  // Confirm normal 200 duplicate=false still passes cleanly
+  const d200 = sandbox.classifyDuplicateResult530({
+    status: 200,
+    payload: { is_duplicate: false },
+  });
+  assert.equal(d200.verdict, 'none');
+
+  // Blocker #3: abroad_country in panel normalize must call normalizeAbroadCountry, not raw ABROAD_COUNTRY_INCOME[m?.abroad_country]
+  assert.doesNotMatch(distSp, /ABROAD_COUNTRY_INCOME\[m\?\.abroad_country\]/, 'panel normalize must not bypass normalizeAbroadCountry');
+  assert.match(distSp, /entry\.abroad_country\s*=\s*normalizeAbroadCountry\(rawAbroadCtry535\)/, 'panel normalize must normalize imported abroad_country labels');
+});
+
+test('Blocker #1 regression in dist/inject.js: Verify 429 keeps captcha token & bridges handle 429 countdown', () => {
+  const distInj = fs.readFileSync(path.join(ROOT, 'dist', 'inject.js'), 'utf8');
+  assert.match(distInj, /captchaRejected:\s*httpStatus !== 429,\s*preserveToken429:\s*httpStatus === 429/, 'Verify 429 must set preserveToken429 instead of captchaRejected');
+  assert.match(distInj, /outcome && outcome\.preserveToken429 && outcome\.httpStatus === 429/, 'Verify loop must retry same captcha answer on 429');
+  assert.match(distInj, /retrying Verify with same captcha token in/, 'Verify 429 must display live countdown');
+  assert.match(distInj, /fcBridgeWait429\(waitMs,\s*'Benefit check'\)/, 'Benefit bridge must wait on shared 429 countdown');
+  assert.match(distInj, /' rate limited \(429\) — retrying in '/, 'Benefit bridge must display 429 countdown');
+  assert.match(distInj, /Duplicate check rate limited \(429\)/, 'Duplicate bridge must display 429 countdown');
+});
+
+test('Blocker #5 regression in dist/sidepanel.js: shared 429 handler countdown, global burst gate, and captcha-token body preservation', async () => {
   const calls = [];
   const statuses = [];
   let reqCount = 0;
@@ -252,16 +329,15 @@ test('shared panel 429 handler: reads retry_after, shows countdown, gates parall
     };
   };
 
-  const h429 = loadPanel429Sandbox(mockFetch, statuses);
+  // Run directly against built dist/sidepanel.js!
+  const h429 = loadPanel429Sandbox(mockFetch, statuses, true);
   h429.resetGate();
 
-  // Verify retry_after & Retry-After header parsing
   assert.equal(h429.parseRetryAfterMs(null, { retry_after: 5 }, 1), 5000);
   assert.equal(h429.parseRetryAfterMs({ headers: { get: (k) => (k === 'Retry-After' ? '4' : null) } }, null, 1), 4000);
 
   const originalBody = JSON.stringify({ nid: '1234567890', captcha_token: 'keep-me-exact-token-999' });
 
-  // Launch first call (hits 429 with 80ms wait) + parallel second call 15ms later (must wait behind global gate)
   const p1 = h429.fetch429(
     'https://gateway.example/api/nid-check',
     { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: originalBody },
@@ -278,15 +354,13 @@ test('shared panel 429 handler: reads retry_after, shows countdown, gates parall
   assert.equal(r1.res.status, 200);
   assert.equal(r1.attempts, 2);
   assert.equal(r2.res.status, 200);
-  assert.ok(statuses.some((s) => /429/.test(s.msg) && /retrying in/.test(s.msg)), 'visible 429 countdown status must be shown');
+  assert.ok(statuses.some((s) => /429/.test(s.msg) && /retrying in/.test(s.msg)));
 
-  // Verify exact same request URL + body (captcha token preserved!) on retry
   const nidCalls = calls.filter((c) => c.url === 'https://gateway.example/api/nid-check');
   assert.equal(nidCalls.length, 2);
   assert.equal(nidCalls[0].body, originalBody);
   assert.equal(nidCalls[1].body, originalBody);
 
-  // Verify parallel call waited for the global 429 cooldown gate instead of firing immediately
   const otherCall = calls.find((c) => c.url === 'https://gateway.example/api/other');
   assert.ok(otherCall.at - nidCalls[0].at >= 55, `Parallel call must wait for global 429 gate (delta=${otherCall.at - nidCalls[0].at}ms)`);
 });

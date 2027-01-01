@@ -257,7 +257,7 @@
   // direct GET /captcha + one immediate form capture (first valid
   // wins; direct verify even on form page, programme-empty cannot
   // block captcha), captcha Refresh/Ask Again, popup Stop route.
-  const FC_INJECT_ACTUAL_VERSION = 'v388';
+  const FC_INJECT_ACTUAL_VERSION = 'v389';
   // (v130) Transition shim: this file is always fetched fresh
   // (cache-busted), while bookmarklet.js/sidepanel.js can be a
   // cached older pair whose exact-equality gate expects its own
@@ -293,9 +293,9 @@
       const src461 = (document.currentScript
         && document.currentScript.src) || '';
       coreScript.src = src461
-        ? new URL('fc-core.js?v=core-v12', src461.split('?')[0]).href
-        : 'https://atikhasan169.github.io/family-card-bookmarklet/fc-core.js?v=core-v12';
-      coreScript.setAttribute('data-fc-core', 'core-v12');
+        ? new URL('fc-core.js?v=core-v13', src461.split('?')[0]).href
+        : 'https://atikhasan169.github.io/family-card-bookmarklet/fc-core.js?v=core-v13';
+      coreScript.setAttribute('data-fc-core', 'core-v13');
       (document.head || document.documentElement).appendChild(coreScript);
     } catch (_) {}
   }
@@ -44487,7 +44487,9 @@ candidates.sort((a, b) => a.rank - b.rank);
               || /network|timeout|timed out|failed to fetch|too many attempts/i
                 .test(String((e && e.message) || msg || ''))));
           if (retryableServer) {
-            return { captchaRejected: true, networkRetry: true,
+            return { captchaRejected: httpStatus !== 429,
+              preserveToken429: httpStatus === 429,
+              networkRetry: true,
               retryableServer: true, httpStatus,
               retryAfterMs: fcReqRetryAfterMs(e),
               error: (httpStatus ? 'HTTP ' + httpStatus + ': ' : '')
@@ -46194,7 +46196,54 @@ candidates.sort((a, b) => a.rank - b.rank);
     try { seqStatusPill(''); } catch (_) {}
     const verifyGeneration = st.generation;
     const verifyAttempt = st.attempt;
-    const outcome = await st.direct.verify(answer, st.answerSource);
+    // (v389) On HTTP 429 during Verify, keep the solved captcha token (answer)
+    // intact, show a live countdown using retryAfterMs, and retry the exact
+    // same verify call without clearing or re-solving Turnstile/captcha.
+    let outcome = await st.direct.verify(answer, st.answerSource);
+    const FC_VERIFY_429_MAX_RETRIES = 3;
+    for (let r429 = 1;
+         r429 <= FC_VERIFY_429_MAX_RETRIES
+           && outcome && outcome.preserveToken429 && outcome.httpStatus === 429;
+         r429++) {
+      if (fcRequestCancelled || fcCaptchaOcrState !== st
+          || verifyGeneration !== st.generation
+          || verifyAttempt !== st.attempt) return;
+      if (typeof st.resetCaptchaTimeout === 'function') st.resetCaptchaTimeout();
+      const waitMs429 = Math.min(60000, Math.max(1000,
+        Number(outcome.retryAfterMs || (3000 * Math.pow(2, r429 - 1)))));
+      const deadline429 = Date.now() + waitMs429;
+      let lastSec429 = -1;
+      while (Date.now() < deadline429) {
+        if (fcRequestCancelled || fcCaptchaOcrState !== st
+            || verifyGeneration !== st.generation
+            || verifyAttempt !== st.attempt) return;
+        const remMs = deadline429 - Date.now();
+        const remSec = Math.max(1, Math.ceil(remMs / 1000));
+        if (remSec !== lastSec429) {
+          lastSec429 = remSec;
+          const msg429 = 'HTTP 429 rate limited — retrying Verify with same captcha token in '
+            + remSec + 's (retry ' + r429 + '/' + FC_VERIFY_429_MAX_RETRIES + '). Stop cancels.';
+          try { seqStatusPill('⏳ ' + msg429); } catch (_) {}
+          fcReqStep('verification', 'Verification', 'running', msg429);
+          fcCaptchaEmit({ captchaImageUpdate: false, captchaImage: '',
+            captchaAttempt: st.attempt, captchaDriver: st.driver || 'turnstile',
+            captchaStage: 'verify-429-waiting',
+            captchaSource: st.source || 'direct',
+            captchaRefreshing: false, captchaStatus: msg429,
+            message: 'Request: ' + msg429 });
+        }
+        await new Promise((r) => setTimeout(r, Math.min(250, Math.max(1, remMs))));
+      }
+      if (fcRequestCancelled || fcCaptchaOcrState !== st
+          || verifyGeneration !== st.generation
+          || verifyAttempt !== st.attempt) return;
+      try { seqStatusPill(''); } catch (_) {}
+      st.serverVerifyAttempts = Number(st.serverVerifyAttempts || 0) + 1;
+      outcome = await st.direct.verify(answer, st.answerSource);
+    }
+    if (outcome && outcome.preserveToken429 && outcome.httpStatus === 429) {
+      outcome = Object.assign({}, outcome, { captchaRejected: true });
+    }
     if (fcRequestCancelled) return;
     // Refresh during server verification invalidates this
     // outcome: the fresh widget's token must verify exactly
@@ -55099,20 +55148,57 @@ candidates.sort((a, b) => a.rank - b.rank);
       // 401) travels back. A third attempt is allowed only when
       // the 401 arrives after a 5xx/timeout retry and the panel's
       // 22s bridge wait still has room.
+      // (v389) Shared 429 cooldown + visible countdown for benefit/duplicate bridges.
+      let fcBridge429GateUntil = window.__FC_BRIDGE_429_GATE_UNTIL__ || 0;
+      const fcBridgeParse429Ms = (hdrVal, payload, attempt) => {
+        const bodyRetry = payload && (payload.retry_after ?? payload.retryAfter
+          ?? (payload.error && (payload.error.retry_after ?? payload.error.retryAfter)));
+        if (bodyRetry !== undefined && bodyRetry !== null && bodyRetry !== '') {
+          const n = Number(bodyRetry);
+          if (Number.isFinite(n) && n >= 0) return Math.min(60000, Math.max(1000, n > 1000 ? n : Math.round(n * 1000)));
+        }
+        if (hdrVal) {
+          const sec = Number(hdrVal);
+          if (Number.isFinite(sec) && sec >= 0) return Math.min(60000, Math.max(1000, Math.round(sec * 1000)));
+          const dt = Date.parse(hdrVal);
+          if (Number.isFinite(dt)) return Math.min(60000, Math.max(1000, dt - Date.now()));
+        }
+        return Math.min(60000, 3000 * Math.pow(2, Math.max(0, (attempt || 1) - 1)));
+      };
+      const fcBridgeWait429 = async (waitMs, label) => {
+        fcBridge429GateUntil = Math.max(window.__FC_BRIDGE_429_GATE_UNTIL__ || 0, Date.now() + (waitMs || 0));
+        window.__FC_BRIDGE_429_GATE_UNTIL__ = fcBridge429GateUntil;
+        let lastSec = -1;
+        while (Date.now() < (window.__FC_BRIDGE_429_GATE_UNTIL__ || 0)) {
+          const remMs = (window.__FC_BRIDGE_429_GATE_UNTIL__ || 0) - Date.now();
+          if (remMs <= 0) break;
+          const remSec = Math.max(1, Math.ceil(remMs / 1000));
+          if (remSec !== lastSec) {
+            lastSec = remSec;
+            try { seqStatusPill('⏳ ' + label + ' rate limited (429) — retrying in ' + remSec + 's…'); } catch (_) {}
+          }
+          await new Promise((r) => setTimeout(r, Math.min(500, remMs)));
+        }
+        try { seqStatusPill(''); } catch (_) {}
+      };
       const benefitBody = { verification_number: String(d.nid || ''),
         verification_type: Number(d.verification_type) === 2 ? 2 : 1,
         date_of_birth: isoDob, preview: true };
       const benefitStartedAt = Date.now();
       let last = null;
       let authTried = false;
-      for (let attempt = 1; attempt <= 3; attempt++) {
+      let benefit429Retries = 0;
+      for (let attempt = 1; attempt <= 5; attempt++) {
+        if (Date.now() < (window.__FC_BRIDGE_429_GATE_UNTIL__ || 0)) {
+          await fcBridgeWait429(0, 'Benefit check');
+        }
         const withAuth = !!(last && last.status === 401 && !authTried);
         if (withAuth) authTried = true;
         const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
         let timedOut = false;
         const timer = ctrl ? setTimeout(() => { timedOut = true; try { ctrl.abort(); } catch (_) {} }, 9000) : null;
         try {
-          let status = 0; let payload = null;
+          let status = 0; let payload = null; let retryHdr = null;
           const vm = withAuth && typeof fcApiContext === 'function'
             ? (fcApiContext() || {}).vm : null;
           if (withAuth && vm && vm.$axios
@@ -55126,10 +55212,12 @@ candidates.sort((a, b) => a.rank - b.rank);
                   ...(ctrl ? { signal: ctrl.signal } : {}) });
               status = Number(res && res.status) || 0;
               payload = (res && res.data) || null;
+              retryHdr = res && res.headers && (res.headers['retry-after'] || res.headers['Retry-After']);
             } catch (err) {
               if (err && err.response) {
                 status = Number(err.response.status) || 0;
                 payload = err.response.data || null;
+                retryHdr = err.response.headers && (err.response.headers['retry-after'] || err.response.headers['Retry-After']);
               } else throw err;
             }
           } else {
@@ -55143,12 +55231,19 @@ candidates.sort((a, b) => a.rank - b.rank);
               ...(ctrl ? { signal: ctrl.signal } : {}),
             });
             status = res.status;
+            retryHdr = res.headers && typeof res.headers.get === 'function' ? res.headers.get('Retry-After') : null;
             payload = await res.json().catch(() => null);
           }
           last = { status, payload, attempts: attempt, auth: withAuth,
-            errorKind: (status >= 500 || status === 401) ? 'http' : '',
-            error: (status >= 500 || status === 401)
+            errorKind: status === 429 ? 'rate_limit' : (status >= 500 || status === 401) ? 'http' : '',
+            error: status === 429 ? 'rate limited (HTTP 429)' : (status >= 500 || status === 401)
               ? ('server HTTP ' + status) : '' };
+          if (status === 429 && benefit429Retries < 3) {
+            benefit429Retries++;
+            const waitMs = fcBridgeParse429Ms(retryHdr, payload, benefit429Retries);
+            await fcBridgeWait429(waitMs, 'Benefit check');
+            continue;
+          }
           const retry401 = status === 401 && !authTried
             && Date.now() - benefitStartedAt < 12000;
           const retryTransient = status >= 500 && attempt < 2;
@@ -55204,7 +55299,37 @@ candidates.sort((a, b) => a.rank - b.rank);
       if (ignoreId) dupBody.ignore_application_id = ignoreId;
       if (Number(d.member_only) === 1) dupBody.member_only = 1;
       let last = null;
-      for (let attempt = 1; attempt <= 2; attempt++) {
+      let dup429Retries = 0;
+      const fcDupWait429 = async (hdrVal, payload, retryNum) => {
+        const bodyRetry = payload && (payload.retry_after ?? payload.retryAfter
+          ?? (payload.error && (payload.error.retry_after ?? payload.error.retryAfter)));
+        let waitMs = Math.min(60000, 3000 * Math.pow(2, Math.max(0, retryNum - 1)));
+        if (bodyRetry !== undefined && bodyRetry !== null && bodyRetry !== '') {
+          const n = Number(bodyRetry);
+          if (Number.isFinite(n) && n >= 0) waitMs = Math.min(60000, Math.max(1000, n > 1000 ? n : Math.round(n * 1000)));
+        } else if (hdrVal) {
+          const sec = Number(hdrVal);
+          if (Number.isFinite(sec) && sec >= 0) waitMs = Math.min(60000, Math.max(1000, Math.round(sec * 1000)));
+          else { const dt = Date.parse(hdrVal); if (Number.isFinite(dt)) waitMs = Math.min(60000, Math.max(1000, dt - Date.now())); }
+        }
+        window.__FC_BRIDGE_429_GATE_UNTIL__ = Math.max(window.__FC_BRIDGE_429_GATE_UNTIL__ || 0, Date.now() + waitMs);
+        let lastSec = -1;
+        while (Date.now() < (window.__FC_BRIDGE_429_GATE_UNTIL__ || 0)) {
+          const remMs = (window.__FC_BRIDGE_429_GATE_UNTIL__ || 0) - Date.now();
+          if (remMs <= 0) break;
+          const remSec = Math.max(1, Math.ceil(remMs / 1000));
+          if (remSec !== lastSec) {
+            lastSec = remSec;
+            try { seqStatusPill('⏳ Duplicate check rate limited (429) — retrying in ' + remSec + 's…'); } catch (_) {}
+          }
+          await new Promise((r) => setTimeout(r, Math.min(500, remMs)));
+        }
+        try { seqStatusPill(''); } catch (_) {}
+      };
+      for (let attempt = 1; attempt <= 5; attempt++) {
+        if (Date.now() < (window.__FC_BRIDGE_429_GATE_UNTIL__ || 0)) {
+          await fcDupWait429(null, { retry_after: 0 }, 1);
+        }
         const ctrl = typeof AbortController !== 'undefined'
           ? new AbortController() : null;
         let timedOut = false;
@@ -55213,7 +55338,7 @@ candidates.sort((a, b) => a.rank - b.rank);
           try { ctrl.abort(); } catch (_) {}
         }, 9000) : null;
         try {
-          let status = 0; let payload = null;
+          let status = 0; let payload = null; let retryHdr = null;
           const vm = typeof fcApiContext === 'function'
             ? (fcApiContext() || {}).vm : null;
           if (vm && vm.$axios
@@ -55227,10 +55352,12 @@ candidates.sort((a, b) => a.rank - b.rank);
                   ...(ctrl ? { signal: ctrl.signal } : {}) });
               status = Number(res && res.status) || 0;
               payload = (res && res.data) || null;
+              retryHdr = res && res.headers && (res.headers['retry-after'] || res.headers['Retry-After']);
             } catch (err) {
               if (err && err.response) {
                 status = Number(err.response.status) || 0;
                 payload = err.response.data || null;
+                retryHdr = err.response.headers && (err.response.headers['retry-after'] || err.response.headers['Retry-After']);
               } else throw err;
             }
           } else {
@@ -55243,12 +55370,18 @@ candidates.sort((a, b) => a.rank - b.rank);
               ...(ctrl ? { signal: ctrl.signal } : {}),
             });
             status = res.status;
+            retryHdr = res.headers && typeof res.headers.get === 'function' ? res.headers.get('Retry-After') : null;
             payload = await res.json().catch(() => null);
           }
           last = { status, payload, attempts: attempt,
-            errorKind: status >= 500 ? 'http' : '',
-            error: status >= 500
+            errorKind: status === 429 ? 'rate_limit' : status >= 500 ? 'http' : '',
+            error: status === 429 ? 'rate limited (HTTP 429)' : status >= 500
               ? ('server HTTP ' + status) : '' };
+          if (status === 429 && dup429Retries < 3) {
+            dup429Retries++;
+            await fcDupWait429(retryHdr, payload, dup429Retries);
+            continue;
+          }
           if (!(status >= 500 && attempt < 2)) break;
         } catch (err) {
           const isTimeout = timedOut || (err

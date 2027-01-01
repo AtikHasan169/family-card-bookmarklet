@@ -1053,7 +1053,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.534-live';
+const CURRENT_VERSION_TAG = 'v4.9.535-live';
 // (v4.9.243) Cross-Chrome-tab panel data (bookmarklet session
 // publish/seed); injector requirement unchanged from v4.9.242.
 // (v4.9.248) The panel requires injector v125. The bookmarklet
@@ -1062,7 +1062,7 @@ const CURRENT_VERSION_TAG = 'v4.9.534-live';
 // after an update — even when a bfcache/SPA restore resurrects
 // the old closure. The banner shows only while the replacement
 // is still loading.
-const EXPECTED_INJECTOR_VERSION = 'v388';
+const EXPECTED_INJECTOR_VERSION = 'v389';
 
 
 let injectorVersionKnown = '';
@@ -18634,6 +18634,10 @@ function benefitFailureReason(input) {
 function classifyBenefitResult(input, opts) {
   const isHead414 = !opts || opts.isHead !== false;
   const inp = input || {};
+  const httpStatus535 = Number(inp.status || 0);
+  if (httpStatus535 === 429) {
+    return { verdict: 'unverifiable', program: '', cardId: 0, isDisability: false, status: 429, errorKind: 'rate_limit', reason: 'rate limited (HTTP 429) — try again' };
+  }
   const payload = (inp.payload && typeof inp.payload === 'object' && !Array.isArray(inp.payload)) ? inp.payload : null;
   if (!payload) return { verdict: 'unverifiable', program: '', cardId: 0, isDisability: false, status: Number(inp.status || 0), errorKind: inp.errorKind || '', reason: benefitFailureReason(inp) };
   const root = (payload.data && typeof payload.data === 'object' && !Array.isArray(payload.data))
@@ -19657,8 +19661,11 @@ function classifyDuplicateResult530(input) {
   const isNone = raw === false || raw === 0
     || (typeof raw === 'string' && /^(0|false|no)$/i.test(raw.trim()));
   const status = Number(inp.status || 0);
+  if (status === 429) {
+    return { verdict: 'unverifiable', message: '', reason: 'rate limited (HTTP 429) — try again', status: 429 };
+  }
   if ((isDup || isNone) && status < 500
-      && ![401, 403].includes(status)) {
+      && ![401, 403, 429].includes(status)) {
     return { verdict: isDup ? 'duplicate' : 'none',
       message: String((root && root.message)
         || (payload && payload.message) || '').trim(),
@@ -32908,10 +32915,14 @@ function normalizeOutput(raw, preserveOrder = false, prev = null, normOpts = nul
     } else {
       entry.is_abroad = 0;
     }
-    if (ABROAD_COUNTRY_INCOME[m?.abroad_country] !== undefined) {
-      entry.abroad_country = m.abroad_country;
-    } else if (prevM2 && ABROAD_COUNTRY_INCOME[prevM2.abroad_country] !== undefined) {
-      entry.abroad_country = prevM2.abroad_country;
+    const rawAbroadCtry535 = m && m.abroad_country !== undefined && m.abroad_country !== null
+      ? String(m.abroad_country).trim() : '';
+    const prevAbroadCtry535 = prevM2 && prevM2.abroad_country !== undefined && prevM2.abroad_country !== null
+      ? String(prevM2.abroad_country).trim() : '';
+    if (rawAbroadCtry535) {
+      entry.abroad_country = normalizeAbroadCountry(rawAbroadCtry535);
+    } else if (prevAbroadCtry535) {
+      entry.abroad_country = normalizeAbroadCountry(prevAbroadCtry535);
     } else if (entry.is_abroad === 1) {
       entry.abroad_country = 'other';
     } else {

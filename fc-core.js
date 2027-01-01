@@ -1,4 +1,4 @@
-/* Family Card Pro — shared core (v4.9.533, core-v12)
+/* Family Card Pro — shared core (v4.9.535, core-v13)
  * Loaded once (versioned URL, browser cache) before sidepanel.js
  * in the panel iframe and before inject.js in the bhata page.
  * Single copy of the functions/tables/constants that used to be
@@ -6,8 +6,9 @@
  * (Cache Storage, no repeat download); table fallback values below
  * are exact copies of data/fc-tables-v1.json so the panel still
  * opens if the first data download has not happened yet. */
+(function (G) {
 'use strict';
-const FC_CORE_VERSION = 'core-v12';
+const FC_CORE_VERSION = 'core-v13';
 try { window.FC_CORE_VERSION = FC_CORE_VERSION; } catch (_) {}
 // (v4.9.469) Separate 10-digit Family/Application ID only;
 // never the 8-digit Draft ID copied as Family ID.
@@ -4494,3 +4495,67 @@ function maritalIdForGender(id, gender) {
 }
 
 void fcLoadOffline459(['core']);
+
+// (v4.9.535, core-v13) Expose shared core on globalThis/window without
+// top-level const/let redeclaration errors when hot-reloaded over core-v11/v12.
+const __fcCoreExports = {
+  FC_CORE_VERSION, fcRealFamilyApplicationId469, FC_BANK_DEFAULT, FC_CHAPRA_WARDS, FC_URLS,
+  FC_BD_LOC_VERSION, FC_BD_LOC_COUNTS, FC_REF_VERSION, FC_REF_COUNTS, FC_BANK_BRANCH_VERSION,
+  FC_BANK_BRANCH_COUNTS, RELATION_OPTIONS, DOC_TYPE_OPTIONS, GENDER_OPTIONS, RELIGION_OPTIONS,
+  AREA_TYPE_OPTIONS, ETHNIC_OPTIONS, PROFESSION_OPTIONS, LIVELIHOOD_OPTIONS, ABROAD_COUNTRY_OPTIONS,
+  MARITAL_OPTIONS, HOME_COMBOS, WALL_ROOF_COMBOS, PMT_KITCHEN_OPTIONS, PMT_DINING_OPTIONS,
+  PMT_LAND_OPTIONS, PMT_OWNERSHIP_OPTIONS, PMT_WATER_OPTIONS, PMT_LATRINE_OPTIONS, PMT_ELECTRICITY_OPTIONS,
+  PMT_FUEL_OPTIONS, PMT_OCCUPATION_OPTIONS, PMT_LPG_OPTIONS, PMT_DIESEL_OPTIONS, PMT_REMITTANCE_OPTIONS,
+  PMT_ABROAD_COUNT_OPTIONS, PMT_FLOOR_OPTIONS, PMT_WALL_OPTIONS, PMT_ROOF_OPTIONS, PMT_ASSET_OPTIONS,
+  PMT_ROOMS_OPTIONS, PMT_ASSET_DEFAULT_IDS, PMT_PICK_DEFAULTS, PMT_SCORE_BY_OPTION, PMT_COUNT_OPTION,
+  PMT_FIELD_QID, PMT_EDU_SCORE, PMT_OCCUPATION_AGRICULTURE_IDS, PMT_OCCUPATION_LABOUR_IDS, PMT_CALC_LABELS,
+  PMT_CALC_REQUIRED, GOV_CARD_OPTIONS, FC_GOV_CARD_IDS524, fcGovCardDigits524, fcGovCardBool524,
+  fcGovCardSelected524, fcGovCardProof524, fcGovCardReconcile524, fcGovCardExactDiff524, DISABILITY_TYPE_OPTIONS,
+  MFS_PROVIDER_OPTIONS, HEALTH_OPTIONS, ACCOUNT_TYPE_OPTIONS, LOCATION_TYPE_OPTIONS, SUB_LOCATION_TYPE_OPTIONS,
+  LITERACY_LABELS, CASH_USAGE_OPTIONS, EDUCATION_OPTIONS, PROFESSION_ALIASES, PROFESSION_INCOME,
+  HEAD_PROFESSION_INCOME, RELIGION_ID_MAP, LIVELIHOOD_TO_HEAD_PROFESSION, HEAD_TO_LIVELIHOOD_PROFESSION, BENEFICIARY_STATUS_LABELS,
+  APPLICATION_STATUS_LABELS, MARRIED_RELATIONS, GENDER_ID_MAP, MARRIED_RELATIONS_PANEL, ABROAD_COUNTRY_INCOME,
+  RELATION_ID_MAP, ID_TO_RELATION_MAP, RELATION_GENDER_MAP, PMT_CALC_VALID, fcRecomputeDerivedTables461,
+  fcApplyTables461, fcDobKeyValue, fcRecordIdValue, fcCanonicalIdentityId, fcRecordDocIsBrn,
+  fcRecordAliasValues, fcRecordAliasConflict, fcHeadBrnAttempted522, fcSyncRecordAliases, fcDigits509,
+  fcSyncDobAliases509, fcApplyHandIdentity509, fcApplyHandDocType509, fcApplyCorrectionBag509, fcApplyCorrectionsToRecord509,
+  fcCanonicalIdValue, fcRecordRawId, fcRecordDobKey, fcRecordCanonicalId, fcHeadIdentityKey,
+  fcPersonIdentityKey, fcMaskIdentityId, fcMergeDuplicatePerson, fcMobileDigits, fcPermanentMobileState,
+  fcEnforceMobileMapping, fcFirstValidMaritalId, fcDisabilityState, fcSyncDisabilityKeys, fcTimestampMs,
+  fcRelationKey508, fcPairNameKey508, fcPairNameMatch508, fcMaritalPairPlan508, fcAgeYears508,
+  fcEnforceMemberPairMarital508, fcBlankMarital508, fcEnforceHeadSpouseInvariant, fcOrderMembers445, fcBenefitNotReceiving423,
+  fcEnglishNameValid, fcEnglishNameGateErrors, FC_OFFLINE_BASE459, FC_OFFLINE_FILES522, FC_OFFLINE_GROUPS522,
+  fcOfflineFilePromises522, fcOfflineGroupPromises522, fcOfflineGroupState522, fcOfflineFileState522, fcOfflineStatusText522,
+  fcOfflineValidate522, fcOfflineApply522, fcOfflineLoadFile522, fcOfflineLoadGroup522, fcOfflineRefreshReady522,
+  fcOfflineGroupsNeeded522, fcLoadOffline459, fcReferenceFingerprint522, fcReferenceDrift522, fcSanitizePageData522,
+  fcBdLocations, fcBdLocById, fcBdLocChildren, fcBdLocNormName, fcBdLocResolve,
+  fcReference, fcRefLookup, fcRefLookupById, fcRefProgramme, fcRefProgrammeByName,
+  fcRefProgrammeFields, fcRefPmtQuestion, fcRefPmtOption, fcRefBank, fcRefMfs,
+  fcRefMobileOperator, fcBankBranches, fcBankBranchById, fcBankBranchesFor, fcBankBranchDistricts,
+  fcBankBranchNormName, fcBankBranchResolve, fcBankSelectionForHead, fcApplyBankSelectionToHead, fcChapraPaymentProcessors,
+  fcChapraPaymentBanks, fcFieldEmpty464, fcNormField464, fcFieldSame464, fcCompareFields464,
+  INCOME_ROLL_STEP, normalizeProfessionAlias, professionAliasDef, professionAliasIncomeMid, incomeForProfession,
+  incomeRollStepFor, incomeRangeFor, rollIncome, incomeGuessForProfession, isGuessedIncome,
+  incomeForHeadProfession, incomeGuessForHeadProfession, incomeGuessForHeadDomestic, normalizeAbroadCountry, abroadCountryIncomeMid,
+  maritalIdForGender,
+};
+for (const __k of Object.keys(__fcCoreExports)) {
+  try { G[__k] = __fcCoreExports[__k]; } catch (_) {}
+}
+try { Object.defineProperty(G, 'FC_CHAPRA_POST_CODE', { configurable: true, enumerable: true, get: () => FC_CHAPRA_POST_CODE, set: (val) => { FC_CHAPRA_POST_CODE = val; } }); } catch (_) {}
+try { Object.defineProperty(G, 'CASH_USAGE_CAP', { configurable: true, enumerable: true, get: () => CASH_USAGE_CAP, set: (val) => { CASH_USAGE_CAP = val; } }); } catch (_) {}
+try { Object.defineProperty(G, 'CASH_USAGE_OTHER_ID', { configurable: true, enumerable: true, get: () => CASH_USAGE_OTHER_ID, set: (val) => { CASH_USAGE_OTHER_ID = val; } }); } catch (_) {}
+try { Object.defineProperty(G, 'INCOME_RANGE_PCT', { configurable: true, enumerable: true, get: () => INCOME_RANGE_PCT, set: (val) => { INCOME_RANGE_PCT = val; } }); } catch (_) {}
+try { Object.defineProperty(G, 'HEAD_DOMESTIC_INCOME', { configurable: true, enumerable: true, get: () => HEAD_DOMESTIC_INCOME, set: (val) => { HEAD_DOMESTIC_INCOME = val; } }); } catch (_) {}
+try { Object.defineProperty(G, 'FC_LOC_ROWS', { configurable: true, enumerable: true, get: () => FC_LOC_ROWS, set: (val) => { FC_LOC_ROWS = val; } }); } catch (_) {}
+try { Object.defineProperty(G, 'FC_REF_DATA', { configurable: true, enumerable: true, get: () => FC_REF_DATA, set: (val) => { FC_REF_DATA = val; } }); } catch (_) {}
+try { Object.defineProperty(G, 'FC_BANK_BRANCH_ROWS', { configurable: true, enumerable: true, get: () => FC_BANK_BRANCH_ROWS, set: (val) => { FC_BANK_BRANCH_ROWS = val; } }); } catch (_) {}
+try { Object.defineProperty(G, 'FC_CHAPRA_PAYMENT_PROCESSORS', { configurable: true, enumerable: true, get: () => FC_CHAPRA_PAYMENT_PROCESSORS, set: (val) => { FC_CHAPRA_PAYMENT_PROCESSORS = val; } }); } catch (_) {}
+try { Object.defineProperty(G, 'fcOfflinePromise459', { configurable: true, enumerable: true, get: () => fcOfflinePromise459, set: (val) => { fcOfflinePromise459 = val; } }); } catch (_) {}
+try { Object.defineProperty(G, 'fcOfflineState459', { configurable: true, enumerable: true, get: () => fcOfflineState459, set: (val) => { fcOfflineState459 = val; } }); } catch (_) {}
+try { Object.defineProperty(G, 'fcBdLocCache', { configurable: true, enumerable: true, get: () => fcBdLocCache, set: (val) => { fcBdLocCache = val; } }); } catch (_) {}
+try { Object.defineProperty(G, 'fcRefCache', { configurable: true, enumerable: true, get: () => fcRefCache, set: (val) => { fcRefCache = val; } }); } catch (_) {}
+try { Object.defineProperty(G, 'fcBankBranchCache', { configurable: true, enumerable: true, get: () => fcBankBranchCache, set: (val) => { fcBankBranchCache = val; } }); } catch (_) {}
+try { Object.defineProperty(G, 'fcOfflineManifestPromise522', { configurable: true, enumerable: true, get: () => fcOfflineManifestPromise522, set: (val) => { fcOfflineManifestPromise522 = val; } }); } catch (_) {}
+})(typeof globalThis !== 'undefined' ? globalThis : window);
+
