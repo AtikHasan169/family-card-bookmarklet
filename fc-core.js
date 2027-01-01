@@ -1,4 +1,4 @@
-/* Family Card Pro — shared core (v4.9.524, core-v11)
+/* Family Card Pro — shared core (v4.9.533, core-v12)
  * Loaded once (versioned URL, browser cache) before sidepanel.js
  * in the panel iframe and before inject.js in the bhata page.
  * Single copy of the functions/tables/constants that used to be
@@ -7,7 +7,7 @@
  * are exact copies of data/fc-tables-v1.json so the panel still
  * opens if the first data download has not happened yet. */
 'use strict';
-const FC_CORE_VERSION = 'core-v11';
+const FC_CORE_VERSION = 'core-v12';
 try { window.FC_CORE_VERSION = FC_CORE_VERSION; } catch (_) {}
 // (v4.9.469) Separate 10-digit Family/Application ID only;
 // never the 8-digit Draft ID copied as Family ID.
@@ -4381,4 +4381,116 @@ function fcCompareFields464(want, got) {
   }
   return out;
 }
+// (v4.9.533, core-v12) Unified income, abroad-country, profession-alias,
+// and gendered widow/widower helpers shared by sidepanel.js and inject.js.
+const INCOME_ROLL_STEP = 5000;
+
+function normalizeProfessionAlias(value) {
+  const raw = value && typeof value === 'object'
+    ? (value.value ?? value.id ?? value.label ?? value.name ?? '') : value;
+  const text = String(raw ?? '').normalize('NFC').trim();
+  if (!text) return '';
+  const key = text.toLowerCase().replace(/[\s-]+/g, '_');
+  if (PROFESSION_ALIASES[key]) return key;
+  for (const def of Object.values(PROFESSION_ALIASES)) {
+    if (text === def.label || text === def.label.split('/')[0].trim()
+        || text.toLowerCase() === def.label.split('/')[1].trim().toLowerCase()) return def.value;
+  }
+  if (/non[-\s]?mpo|নন[-\s]?এমপিও|বেসরকারি.*শিক্ষক|private.*teacher|teacher.*private/i.test(text)) return 'private_non_mpo_teacher';
+  if (/এমপিওভুক্ত|এমপিও.*শিক্ষক|\bmpo\b.*teacher|teacher.*\bmpo\b/i.test(text)) return 'mpo_teacher';
+  if (/সরকারি.*শিক্ষক|government.*teacher|govt\.?.*teacher|teacher.*government/i.test(text)) return 'government_teacher';
+  return '';
+}
+function professionAliasDef(value) {
+  const alias = normalizeProfessionAlias(value);
+  return alias ? PROFESSION_ALIASES[alias] : null;
+}
+function professionAliasIncomeMid(rec) {
+  const def = rec ? professionAliasDef(rec.profession_alias) : null;
+  return def ? def.income : 0;
+}
+function incomeForProfession(professionId) {
+  const v = PROFESSION_INCOME[Number(professionId)];
+  return v === undefined ? 0 : v;
+}
+function incomeRollStepFor(mid) {
+  const m = Number(mid) || 0;
+  if (m >= 1000000) return 50000;
+  if (m >= 340000) return 20000;
+  return INCOME_ROLL_STEP;
+}
+function incomeRangeFor(mid) {
+  const m = Number(mid) || 0;
+  if (m === 0) return { low: 0, high: 0 };
+  const step = incomeRollStepFor(m);
+  return {
+    low: Math.round(m * (1 - INCOME_RANGE_PCT) / step) * step,
+    high: Math.round(m * (1 + INCOME_RANGE_PCT) / step) * step
+  };
+}
+function rollIncome(mid) {
+  const r = incomeRangeFor(mid);
+  if (r.low === r.high) return r.low;
+  const step = incomeRollStepFor(mid);
+  const steps = Math.round((r.high - r.low) / step);
+  return r.low + Math.floor(Math.random() * (steps + 1)) * step;
+}
+function incomeGuessForProfession(professionId) {
+  return rollIncome(incomeForProfession(professionId));
+}
+function isGuessedIncome(value, mid) {
+  const r = incomeRangeFor(mid);
+  if (!(Number(value) >= r.low && Number(value) <= r.high)) return false;
+  if (Number(mid) >= 340000) return Number(value) % incomeRollStepFor(mid) === 0;
+  return true;
+}
+function incomeForHeadProfession(professionId) {
+  const v = HEAD_PROFESSION_INCOME[Number(professionId)];
+  return v === undefined ? 0 : v;
+}
+function incomeGuessForHeadProfession(professionId) {
+  return rollIncome(incomeForHeadProfession(professionId));
+}
+function incomeGuessForHeadDomestic() {
+  return rollIncome(HEAD_DOMESTIC_INCOME);
+}
+function normalizeAbroadCountry(v) {
+  if (v === undefined || v === null) return 'other';
+  const raw = String(v).normalize('NFC').trim();
+  if (!raw) return 'other';
+  if (ABROAD_COUNTRY_INCOME[raw] !== undefined) return raw;
+  const lower = raw.toLowerCase();
+  const slug = lower.replace(/[\s-]+/g, '_');
+  if (ABROAD_COUNTRY_INCOME[slug] !== undefined) return slug;
+  for (const opt of ABROAD_COUNTRY_OPTIONS) {
+    if (!opt || !opt.label) continue;
+    const parts = opt.label.split('/').map((p) => p.trim());
+    if (raw === opt.label || parts.some((p) => p === raw || p.toLowerCase() === lower)) {
+      return opt.value;
+    }
+  }
+  return 'other';
+}
+function abroadCountryIncomeMid(member) {
+  if (!member || Number(member.is_abroad) !== 1) return 0;
+  let ageYears = member.age;
+  if (ageYears === null || ageYears === undefined || ageYears === '') {
+    const y = String(member.dob || '').match(/(\d{4})/);
+    ageYears = y ? new Date().getFullYear() - Number(y[1]) : null;
+  }
+  if (ageYears !== null && ageYears !== undefined && Number(ageYears) < 18) return 0;
+  const key = normalizeAbroadCountry(member.abroad_country);
+  const mid = ABROAD_COUNTRY_INCOME[key];
+  return mid === undefined ? ABROAD_COUNTRY_INCOME.other : mid;
+}
+function maritalIdForGender(id, gender) {
+  const n = Number(id);
+  const s = String(gender ?? '').trim().toLowerCase();
+  const female = s === 'female' || Number(gender) === 2 || Number(gender) === 24;
+  const male = s === 'male' || Number(gender) === 1 || Number(gender) === 23;
+  if (n === 103 && male) return 276;
+  if (n === 276 && female) return 103;
+  return id;
+}
+
 void fcLoadOffline459(['core']);

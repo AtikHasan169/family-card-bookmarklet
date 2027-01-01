@@ -18,13 +18,13 @@
   // every panel/inject release instead of Date.now() on every open,
   // so the browser cache can serve the panel. The panel's Update
   // button fetches fresh and reloads to the new ?v= URL.
-  const FC_PANEL_VERSION = '4.9.532';
+  const FC_PANEL_VERSION = '4.9.533';
   const FC_HELPER_VERSION = 'helper-v78';
   const panelUrl = new URL('sidepanel.html?v=' + FC_PANEL_VERSION
     + '&parent=' + encodeURIComponent(location.origin), baseUrl).href;
   const panelOrigin = new URL(panelUrl).origin;
   const injectUrl = new URL('inject.js?v=' + FC_PANEL_VERSION, baseUrl).href;
-  const FC_CORE_VERSION = 'core-v11';
+  const FC_CORE_VERSION = 'core-v12';
   const coreUrl = new URL('fc-core.js?v=' + FC_CORE_VERSION, baseUrl).href;
 
   // (v4.9.222) Singleton/teardown: rerunning the bookmarklet used

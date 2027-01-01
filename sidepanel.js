@@ -1053,7 +1053,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.532-live';
+const CURRENT_VERSION_TAG = 'v4.9.533-live';
 // (v4.9.243) Cross-Chrome-tab panel data (bookmarklet session
 // publish/seed); injector requirement unchanged from v4.9.242.
 // (v4.9.248) The panel requires injector v125. The bookmarklet
@@ -1483,35 +1483,8 @@ function syncHeadProfession(rec) {
 // looking identical, but the same family always shows the same
 // number. 0-value professions stay exactly 0.
 // (v4.9.91) Roll step is 5000 now (was 1000), so guesses read 55000/60000/65000.
-const INCOME_ROLL_STEP = 5000;
-
-// Teacher profession aliases (v4.9.259): panel-only choices. The
-// website has no teacher profession, so the record keeps
-// profession_alias for display/session/export while the valid site
-// ids ride beside it: member Private/Govt Job, head Service. Head
-// and member teacher income midpoints are equal (not the lowered
-// generic head Service guess). Ambiguous "Teacher" / "শিক্ষক" alone
-// deliberately resolves to no alias.
-function normalizeProfessionAlias(value) {
-  const raw = value && typeof value === 'object'
-    ? (value.value ?? value.id ?? value.label ?? value.name ?? '') : value;
-  const text = String(raw ?? '').normalize('NFC').trim();
-  if (!text) return '';
-  const key = text.toLowerCase().replace(/[\s-]+/g, '_');
-  if (PROFESSION_ALIASES[key]) return key;
-  for (const def of Object.values(PROFESSION_ALIASES)) {
-    if (text === def.label || text === def.label.split('/')[0].trim()
-        || text.toLowerCase() === def.label.split('/')[1].trim().toLowerCase()) return def.value;
-  }
-  if (/non[-\s]?mpo|নন[-\s]?এমপিও|বেসরকারি.*শিক্ষক|private.*teacher|teacher.*private/i.test(text)) return 'private_non_mpo_teacher';
-  if (/এমপিওভুক্ত|এমপিও.*শিক্ষক|\bmpo\b.*teacher|teacher.*\bmpo\b/i.test(text)) return 'mpo_teacher';
-  if (/সরকারি.*শিক্ষক|government.*teacher|govt\.?.*teacher|teacher.*government/i.test(text)) return 'government_teacher';
-  return '';
-}
-function professionAliasDef(value) {
-  const alias = normalizeProfessionAlias(value);
-  return alias ? PROFESSION_ALIASES[alias] : null;
-}
+// (v4.9.533, core-v12) INCOME_ROLL_STEP, normalizeProfessionAlias, and
+// professionAliasDef live in fc-core.js.
 function professionAliasCompatible(value, rec, isHead) {
   const def = professionAliasDef(value);
   if (!def || !rec) return false;
@@ -1626,63 +1599,9 @@ function setGovHolderPick(rec, isHead, value) {
     rec.gov_job_holder_picks[key] = rec.is_gov_job_holder;
   }
 }
-function professionAliasIncomeMid(rec) {
-  const def = rec ? professionAliasDef(rec.profession_alias) : null;
-  return def ? def.income : 0;
-}
-
-function incomeForProfession(professionId) {
-  const v = PROFESSION_INCOME[Number(professionId)];
-  return v === undefined ? 0 : v;
-}
-// The +/-7% range around a table value, rounded to the nearest 5000
-// so the number still looks like a real yearly income. 0 stays 0.
-function incomeRollStepFor(mid) {
-  // Country income (v4.9.173): bigger roll step — country midpoints
-  // are >= 360000. Government Teacher is 320000 and keeps the
-  // approved nearest-5000 roll, so the country tier starts at 340000.
-  const m = Number(mid) || 0;
-  if (m >= 1000000) return 50000;
-  if (m >= 340000) return 20000;
-  return INCOME_ROLL_STEP;
-}
-function incomeRangeFor(mid) {
-  const m = Number(mid) || 0;
-  if (m === 0) return { low: 0, high: 0 };
-  const step = incomeRollStepFor(m);
-  return {
-    low: Math.round(m * (1 - INCOME_RANGE_PCT) / step) * step,
-    high: Math.round(m * (1 + INCOME_RANGE_PCT) / step) * step
-  };
-}
-// Roll one multiple of 5000 inside the range. Callers roll ONCE and
-// store the result as the person's income — never re-roll a stored
-// value, or the panel and the form would disagree.
-function rollIncome(mid) {
-  const r = incomeRangeFor(mid);
-  if (r.low === r.high) return r.low;
-  const step = incomeRollStepFor(mid);
-  const steps = Math.round((r.high - r.low) / step);
-  return r.low + Math.floor(Math.random() * (steps + 1)) * step;
-}
-// The rolled guess for a profession id (0 for a 0-value profession
-// or an unknown id).
-function incomeGuessForProfession(professionId) {
-  return rollIncome(incomeForProfession(professionId));
-}
-// Is this number still a guess from this profession — i.e. inside
-// its range? The card handlers use it to tell a guess from a
-// hand-typed income (a hand-typed number that happens to land inside
-// the range is treated as a guess, the same trade-off as the old
-// exact-match check).
-function isGuessedIncome(value, mid) {
-  const r = incomeRangeFor(mid);
-  if (!(Number(value) >= r.low && Number(value) <= r.high)) return false;
-  // Country guess values land on the tiered step (v4.9.173) — a
-  // hand income inside the range but off-step is not a guess.
-  if (Number(mid) >= 340000) return Number(value) % incomeRollStepFor(mid) === 0;
-  return true;
-}
+// (v4.9.533, core-v12) professionAliasIncomeMid, incomeForProfession,
+// incomeRollStepFor, incomeRangeFor, rollIncome, incomeGuessForProfession,
+// and isGuessedIncome live in fc-core.js.
 // Head profession income (type-34 ids, v4.9.75): the head card never
 // had an income row, so the head always showed 0. User-confirmed
 // 2026-11-22, lowered from the member values ("make lower for
@@ -1690,15 +1609,8 @@ function isGuessedIncome(value, mid) {
 // 48000, Laborer 48000; Housewife/Student/Unemployed/Others 0.
 // Same +/-7% roll as members; the head uses her profession table
 // directly, with no student-age override (Student is 0 in the table).
-function incomeForHeadProfession(professionId) {
-  const v = HEAD_PROFESSION_INCOME[Number(professionId)];
-  return v === undefined ? 0 : v;
-}
-function incomeGuessForHeadProfession(professionId) {
-  return rollIncome(incomeForHeadProfession(professionId));
-}
-// Head গৃহকর্মী (v4.9.168): less than member Domestic Worker.
-function incomeGuessForHeadDomestic() { return rollIncome(HEAD_DOMESTIC_INCOME); }
+// (v4.9.533, core-v12) incomeForHeadProfession, incomeGuessForHeadProfession,
+// and incomeGuessForHeadDomestic live in fc-core.js.
 function incomeMidForHeadRecord(rec) {
   const aliasMid = professionAliasIncomeMid(rec);
   if (aliasMid) return aliasMid;
@@ -1725,14 +1637,7 @@ function incomeGuessForHeadRecord(rec) { return rollIncome(incomeMidForHeadRecor
 // approved 2026-12-06), same +/-7% roll nearest 5000. The country is
 // panel-only data (abroad_country on the member record): it rides
 // session/export/import, never a site field. Default Other country.
-function normalizeAbroadCountry(v) {
-  return ABROAD_COUNTRY_INCOME[v] !== undefined ? v : 'other';
-}
-function abroadCountryIncomeMid(entry) {
-  if (!entry || Number(entry.is_abroad) !== 1) return 0;
-  if (entry.age !== null && entry.age !== undefined && entry.age < 18) return 0;
-  return ABROAD_COUNTRY_INCOME[normalizeAbroadCountry(entry.abroad_country)];
-}
+// (v4.9.533, core-v12) normalizeAbroadCountry and abroadCountryIncomeMid live in fc-core.js.
 function incomeGuessForMember(entry, profId) {
   const countryMid = abroadCountryIncomeMid(entry);
   if (countryMid) return rollIncome(countryMid);
@@ -1840,16 +1745,7 @@ function rederiveMemberIncome(entry, oldMids) {
 
 // Marital status (type-32 list, real ids from the site's lookup).
 
-// (v4.9.139) Widow/widower is gendered: female বিধবা (103), male
-// বিপত্নীক (276). Normalize any wrong-gender id everywhere.
-function maritalIdForGender(id, gender) {
-  const n = Number(id);
-  const female = String(gender || '').toLowerCase() === 'female' || Number(gender) === 2 || Number(gender) === 24;
-  const male = String(gender || '').toLowerCase() === 'male' || Number(gender) === 1 || Number(gender) === 23;
-  if (n === 103 && male) return 276;
-  if (n === 276 && female) return 103;
-  return id;
-}
+// (v4.9.533, core-v12) maritalIdForGender lives in fc-core.js.
 const   // Previous JSON used পুত্রবধূ / Putro Bondhu for the current
   // Daughter-in-law (ছেলের বউ, id 182). Canonicalise that legacy
   // alias on every import/normalize/recalculate path so old exports

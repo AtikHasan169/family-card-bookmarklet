@@ -293,9 +293,9 @@
       const src461 = (document.currentScript
         && document.currentScript.src) || '';
       coreScript.src = src461
-        ? new URL('fc-core.js?v=core-v11', src461.split('?')[0]).href
-        : 'https://atikhasan169.github.io/family-card-bookmarklet/fc-core.js?v=core-v11';
-      coreScript.setAttribute('data-fc-core', 'core-v11');
+        ? new URL('fc-core.js?v=core-v12', src461.split('?')[0]).href
+        : 'https://atikhasan169.github.io/family-card-bookmarklet/fc-core.js?v=core-v12';
+      coreScript.setAttribute('data-fc-core', 'core-v12');
       (document.head || document.documentElement).appendChild(coreScript);
     } catch (_) {}
   }
@@ -399,89 +399,8 @@
   // looking identical, but the same family always shows the same
   // number. 0-value professions stay exactly 0.
   // (v58) Roll step is 5000 now (was 1000), so guesses read 55000/60000/65000.
-  const INCOME_ROLL_STEP = 5000;
-
-  // Teacher profession aliases (v134): panel-only choices; website
-  // receives only mapped valid ids. Income midpoints equal head/member.
-  function normalizeProfessionAlias(value) {
-    const raw = value && typeof value === 'object' ? (value.value ?? value.id ?? value.label ?? value.name ?? '') : value;
-    const text = String(raw ?? '').normalize('NFC').trim();
-    if (!text) return '';
-    const key = text.toLowerCase().replace(/[\s-]+/g, '_');
-    if (PROFESSION_ALIASES[key]) return key;
-    for (const def of Object.values(PROFESSION_ALIASES)) {
-      if (text === def.label || text === def.label.split('/')[0].trim()
-          || text.toLowerCase() === def.label.split('/')[1].trim().toLowerCase()) return def.value;
-    }
-    if (/non[-\s]?mpo|নন[-\s]?এমপিও|বেসরকারি.*শিক্ষক|private.*teacher|teacher.*private/i.test(text)) return 'private_non_mpo_teacher';
-    if (/এমপিওভুক্ত|এমপিও.*শিক্ষক|\bmpo\b.*teacher|teacher.*\bmpo\b/i.test(text)) return 'mpo_teacher';
-    if (/সরকারি.*শিক্ষক|government.*teacher|govt\.?.*teacher|teacher.*government/i.test(text)) return 'government_teacher';
-    return '';
-  }
-  function professionAliasDef(value) {
-    const alias = normalizeProfessionAlias(value);
-    return alias ? PROFESSION_ALIASES[alias] : null;
-  }
-  function professionAliasIncomeMid(rec) {
-    const def = rec ? professionAliasDef(rec.profession_alias) : null;
-    return def ? def.income : 0;
-  }
-
-  function incomeForProfession(professionId) {
-    const v = PROFESSION_INCOME[Number(professionId)];
-    return v === undefined ? 0 : v;
-  }
-  function incomeRollStepFor(mid) {
-    // Country midpoints >=360000 use bigger step; Government
-    // Teacher 320000 keeps approved nearest-5000 roll.
-    const m = Number(mid) || 0;
-    if (m >= 1000000) return 50000;
-    if (m >= 340000) return 20000;
-    return INCOME_ROLL_STEP;
-  }
-  function incomeRangeFor(mid) {
-    const m = Number(mid) || 0;
-    if (m === 0) return { low: 0, high: 0 };
-    const step = incomeRollStepFor(m);
-    return {
-      low: Math.round(m * (1 - INCOME_RANGE_PCT) / step) * step,
-      high: Math.round(m * (1 + INCOME_RANGE_PCT) / step) * step
-    };
-  }
-  function rollIncome(mid) {
-    const r = incomeRangeFor(mid);
-    if (r.low === r.high) return r.low;
-    const step = incomeRollStepFor(mid);
-    const steps = Math.round((r.high - r.low) / step);
-    return r.low + Math.floor(Math.random() * (steps + 1)) * step;
-  }
-  function incomeGuessForProfession(professionId) {
-    return rollIncome(incomeForProfession(professionId));
-  }
-  function isGuessedIncome(value, mid) {
-    const r = incomeRangeFor(mid);
-    if (!(Number(value) >= r.low && Number(value) <= r.high)) return false;
-    // Country guess values land on the tiered step (v4.9.173) — a
-    // hand income inside the range but off-step is not a guess.
-    if (Number(mid) >= 340000) return Number(value) % incomeRollStepFor(mid) === 0;
-    return true;
-  }
-  // Head profession income (type-34 ids, v52): the head card never
-  // had an income row, so the head always got 0 on Auto-Fill.
-  // User-confirmed 2026-11-22, lowered from the member values:
-  // Farmer 36000, Business 60000, Service 72000, Day Laborer 48000,
-  // Laborer 48000; Housewife/Student/Unemployed/Others 0. Same
-  // +/-7% roll as members; the head uses her profession table
-  // directly, with no student-age override (Student is 0 here).
-  function incomeForHeadProfession(professionId) {
-    const v = HEAD_PROFESSION_INCOME[Number(professionId)];
-    return v === undefined ? 0 : v;
-  }
-  function incomeGuessForHeadProfession(professionId) {
-    return rollIncome(incomeForHeadProfession(professionId));
-  }
-  // Head গৃহকর্মী (v4.9.168): less than member Domestic Worker.
-  function incomeGuessForHeadDomestic() { return rollIncome(HEAD_DOMESTIC_INCOME); }
+  // (v4.9.533, core-v12) INCOME_ROLL_STEP, profession-alias, income-roll,
+  // head-income, and abroadCountryIncomeMid helpers live in fc-core.js.
   function incomeMidForHeadRecord(rec) {
     const aliasMid = professionAliasIncomeMid(rec);
     if (aliasMid) return aliasMid;
@@ -489,28 +408,6 @@
     return incomeForHeadProfession(rec && rec.profession);
   }
   function incomeGuessForHeadRecord(rec) { return rollIncome(incomeMidForHeadRecord(rec)); }
-  // The income guess for an earning adult member: the profession
-  // table when the panel resolved a livelihood, else the old rule
-  // (Husband 60000, everyone else 0) — both rolled since v52. A
-  // known profession whose table value is 0 (Unemployed, Homemaker,
-  // Others) stays 0 — only "no profession on file" falls back to
-  // the husband default.
-  // প্রবাসী country income (v86, panel v4.9.173): a member abroad
-  // earns by country (panel-only abroad_country, default Other) —
-  // Others 226 table 0 must never force a প্রবাসী income to 0. The
-  // panel normally sends the rolled country income; this is the
-  // fallback for a payload carrying 0/blank.
-  function abroadCountryIncomeMid(member) {
-    if (!member || Number(member.is_abroad) !== 1) return 0;
-    let ageYears = member.age;
-    if (ageYears === null || ageYears === undefined) {
-      const y = String(member.dob || '').match(/(\d{4})/);
-      ageYears = y ? new Date().getFullYear() - Number(y[1]) : null;
-    }
-    if (ageYears !== null && ageYears !== undefined && ageYears < 18) return 0;
-    const mid = ABROAD_COUNTRY_INCOME[member.abroad_country];
-    return mid === undefined ? ABROAD_COUNTRY_INCOME.other : mid;
-  }
   function incomeGuessForMember(member, relName) {
     const countryMid = abroadCountryIncomeMid(member);
     if (countryMid) return rollIncome(countryMid);
@@ -690,15 +587,7 @@
     return 96;
   }
   const isFemaleGenderId = (gid) => Number(gid) === GENDER_FEMALE || Number(gid) === 2;
-  // (v64) Marital widow/widower is gendered in Bangla: female বিধবা
-  // (103), male বিপত্নীক (276) — the site EN label says Widower for
-  // both, so a wrong-gender id shows the wrong Bangla word / blank.
-  function maritalIdForGender(id, genderId) {
-    const n = Number(id);
-    if (n === 103 && !isFemaleGenderId(genderId)) return 276;
-    if (n === 276 && isFemaleGenderId(genderId)) return 103;
-    return id;
-  }
+  // (v4.9.533, core-v12) maritalIdForGender lives in fc-core.js (explicit male/female check; blank gender leaves 103/276 intact).
 
   const toBnDigits = (str) => String(str ?? '').replace(/[0-9]/g, d => '০১২৩৪৫৬৭৮৯'[d]);
   const toEnDigits = (str) => String(str ?? '').replace(/[০-৯]/g, d => '০১২৩৪৫৬৭৮৯'.indexOf(d));

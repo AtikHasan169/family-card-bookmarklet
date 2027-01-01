@@ -1,6 +1,6 @@
 {
   "name": "family-card-bookmarklet",
-  "version": "4.9.532",
+  "version": "4.9.533",
   "private": true,
   "description": "Family Card Pro bookmarklet edition with zero-dependency build minifier and upstream Vue snapshot tests",
   "scripts": {
