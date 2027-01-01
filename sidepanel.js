@@ -1053,7 +1053,7 @@ const STORAGE_PROVIDER = 'fc_pro_api_provider';
 const STORAGE_CUSTOM_URL = 'fc_pro_custom_url';
 const STORAGE_CUSTOM_BEARER = 'fc_pro_custom_bearer';
 const STORAGE_CUSTOM_THINKING = 'fc_pro_custom_thinking';
-const CURRENT_VERSION_TAG = 'v4.9.533-live';
+const CURRENT_VERSION_TAG = 'v4.9.534-live';
 // (v4.9.243) Cross-Chrome-tab panel data (bookmarklet session
 // publish/seed); injector requirement unchanged from v4.9.242.
 // (v4.9.248) The panel requires injector v125. The bookmarklet
@@ -1062,7 +1062,7 @@ const CURRENT_VERSION_TAG = 'v4.9.533-live';
 // after an update — even when a bfcache/SPA restore resurrects
 // the old closure. The banner shows only while the replacement
 // is still loading.
-const EXPECTED_INJECTOR_VERSION = 'v386';
+const EXPECTED_INJECTOR_VERSION = 'v388';
 
 
 let injectorVersionKnown = '';
@@ -5236,25 +5236,134 @@ function deviceErrorCode(payload) {
   if (payload.error && typeof payload.error.code === 'string') return payload.error.code;
   return '';
 }
+// (v4.9.534) Shared panel HTTP 429 handler: reads retry_after / Retry-After,
+// enforces a single global cooldown gate against parallel bursts, shows a
+// visible countdown, and performs bounded retries of the exact same request
+// and body so captcha tokens are preserved and never re-solved.
+const FC_429_STATE = { gateUntil: 0, maxWaitMs: 60000, defaultRetries: 3 };
+
+function fcParseRetryAfterMs429(res, payload, attempt, opts) {
+  const o = opts || {};
+  const minMs = typeof o.minWaitMs === 'number' ? o.minWaitMs : 1000;
+  const maxMs = typeof o.maxWaitMs === 'number' ? o.maxWaitMs : FC_429_STATE.maxWaitMs;
+  const bodyRetry = payload && (
+    payload.retry_after ?? payload.retryAfter
+    ?? (payload.error && (payload.error.retry_after ?? payload.error.retryAfter))
+  );
+  if (bodyRetry !== undefined && bodyRetry !== null && bodyRetry !== '') {
+    const n = Number(bodyRetry);
+    if (Number.isFinite(n) && n >= 0) {
+      const ms = n > 1000 ? n : Math.round(n * 1000);
+      return Math.min(maxMs, Math.max(minMs, ms));
+    }
+  }
+  const hdr = res && res.headers && typeof res.headers.get === 'function'
+    ? res.headers.get('Retry-After') : null;
+  if (hdr) {
+    const sec = Number(hdr);
+    if (Number.isFinite(sec) && sec >= 0) {
+      return Math.min(maxMs, Math.max(minMs, Math.round(sec * 1000)));
+    }
+    const parsedDate = Date.parse(hdr);
+    if (Number.isFinite(parsedDate)) {
+      return Math.min(maxMs, Math.max(minMs, parsedDate - Date.now()));
+    }
+  }
+  const fallback = 3000 * Math.pow(2, Math.max(0, (attempt || 1) - 1));
+  return Math.min(maxMs, Math.max(minMs, fallback));
+}
+
+async function fcWait429Gate(waitMs, opts) {
+  const o = opts || {};
+  const now = Date.now();
+  if (waitMs > 0) {
+    FC_429_STATE.gateUntil = Math.max(FC_429_STATE.gateUntil, now + waitMs);
+  }
+  const tickMs = typeof o.countdownTickMs === 'number' ? o.countdownTickMs : 1000;
+  while (Date.now() < FC_429_STATE.gateUntil) {
+    if (typeof o.isCancelled === 'function' && o.isCancelled()) return false;
+    const remMs = FC_429_STATE.gateUntil - Date.now();
+    if (remMs <= 0) break;
+    const remSec = Math.max(1, Math.ceil(remMs / 1000));
+    const msg = `⏳ Rate limited (429) — retrying in ${remSec}s...`;
+    if (typeof o.onCountdown === 'function') {
+      try { o.onCountdown(remSec, msg); } catch (_) {}
+    } else if (typeof setStatus === 'function') {
+      try { setStatus(msg, 'warn'); } catch (_) {}
+    }
+    await new Promise((r) => setTimeout(r, Math.min(tickMs, remMs)));
+  }
+  return true;
+}
+
+async function fcPanelFetch429(url, fetchInit, opts) {
+  const o = opts || {};
+  const maxRetries = typeof o.maxRetries === 'number' ? o.maxRetries : FC_429_STATE.defaultRetries;
+  const timeoutMs = typeof o.timeoutMs === 'number' ? o.timeoutMs : 0;
+  const init = fetchInit || {};
+  let last = null;
+
+  for (let attempt = 1; attempt <= maxRetries + 1; attempt++) {
+    if (Date.now() < FC_429_STATE.gateUntil) {
+      const ok = await fcWait429Gate(0, o);
+      if (!ok) return { res: null, raw: '', payload: null, attempts: attempt, timedOut: false, networkError: true, cancelled: true };
+    }
+    const ctrl = (timeoutMs > 0 && typeof AbortController !== 'undefined') ? new AbortController() : null;
+    let timedOut = false;
+    const timer = ctrl ? setTimeout(() => { timedOut = true; try { ctrl.abort(); } catch (_) {} }, timeoutMs) : null;
+    if (ctrl && typeof o.onController === 'function') {
+      try { o.onController(ctrl); } catch (_) {}
+    }
+    try {
+      const reqInit = Object.assign({}, init);
+      if (ctrl && !reqInit.signal) reqInit.signal = ctrl.signal;
+      const res = await fetch(url, reqInit);
+      const raw = typeof res.text === 'function' ? await res.text().catch(() => '') : '';
+      let payload = null;
+      if (raw) {
+        try { payload = JSON.parse(raw); } catch (_) {}
+      } else if (typeof res.json === 'function') {
+        payload = await res.json().catch(() => null);
+      }
+      last = { res, raw, payload, attempts: attempt, timedOut: false, networkError: false };
+      if (res.status === 429 && attempt <= maxRetries) {
+        const waitMs = fcParseRetryAfterMs429(res, payload, attempt, o);
+        const ok = await fcWait429Gate(waitMs, o);
+        if (!ok) return Object.assign(last, { cancelled: true });
+        continue;
+      }
+      return last;
+    } catch (err) {
+      const isTimeout = timedOut || !!(ctrl && ctrl.signal && ctrl.signal.aborted);
+      return { res: null, raw: '', payload: null, attempts: attempt, timedOut: isTimeout, networkError: true, error: err };
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+  return last;
+}
+
+if (typeof window !== 'undefined') {
+  window.__FC_PANEL_429__ = {
+    fetch429: fcPanelFetch429,
+    parseRetryAfterMs: fcParseRetryAfterMs429,
+    resetGate: () => { FC_429_STATE.gateUntil = 0; },
+    state: FC_429_STATE,
+  };
+}
+
 async function deviceFetch(path, opts) {
   opts = opts || {};
-  const ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
-  const timer = ctrl ? setTimeout(() => ctrl.abort(), 10000) : null;
-  try {
-    const res = await fetch(deviceBase() + path, {
-      method: opts.method || 'GET',
-      headers: opts.headers || {},
-      body: opts.body === undefined ? undefined : JSON.stringify(opts.body),
-      signal: ctrl ? ctrl.signal : undefined,
-      cache: 'no-store',
-    });
-    const payload = await res.json().catch(() => null);
-    return { httpOk: !!res.ok, status: res.status, payload, networkError: false };
-  } catch (_) {
+  const r = await fcPanelFetch429(deviceBase() + path, {
+    method: opts.method || 'GET',
+    headers: opts.headers || {},
+    body: opts.body === undefined ? undefined : JSON.stringify(opts.body),
+    cache: 'no-store',
+  }, { timeoutMs: 10000 });
+  if (r.networkError || !r.res) {
     return { httpOk: false, status: 0, payload: null, networkError: true };
-  } finally {
-    if (timer) clearTimeout(timer);
   }
+  return { httpOk: !!r.res.ok, status: r.res.status, payload: r.payload, networkError: false };
 }
 function deviceSetStatus(message, mode) {
   if (typeof setStatus === 'function') setStatus(message, mode || 'err');
@@ -7429,26 +7538,18 @@ function groupVoiceSocketKind(type) {
 }
 async function groupVoiceFetch(path, opts) {
   opts = opts || {};
-  const ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
-  // Voice payloads are larger than deviceFetch's 10s budget allows.
-  const timer = ctrl ? setTimeout(() => ctrl.abort(), 60000) : null;
-  try {
-    const res = await fetch(deviceBase() + path, {
-      method: opts.method || 'GET',
-      headers: Object.assign(
-        opts.body === undefined ? {} : { 'Content-Type': 'application/json' },
-        deviceAuthHeaders()),
-      body: opts.body === undefined ? undefined : JSON.stringify(opts.body),
-      signal: ctrl ? ctrl.signal : undefined,
-      cache: 'no-store',
-    });
-    const payload = await res.json().catch(() => null);
-    return { httpOk: !!res.ok, status: res.status, payload, networkError: false };
-  } catch (_) {
+  const r = await fcPanelFetch429(deviceBase() + path, {
+    method: opts.method || 'GET',
+    headers: Object.assign(
+      opts.body === undefined ? {} : { 'Content-Type': 'application/json' },
+      deviceAuthHeaders()),
+    body: opts.body === undefined ? undefined : JSON.stringify(opts.body),
+    cache: 'no-store',
+  }, { timeoutMs: 60000 });
+  if (r.networkError || !r.res) {
     return { httpOk: false, status: 0, payload: null, networkError: true };
-  } finally {
-    if (timer) clearTimeout(timer);
   }
+  return { httpOk: !!r.res.ok, status: r.res.status, payload: r.payload, networkError: false };
 }
 function groupVoiceSocketSend(obj) {
   try {
@@ -17497,50 +17598,33 @@ function classifyNidCheckResult(input) {
 // actually begins (v4.9.130).
 let NID_CHECK_TIMEOUT_MS = 60000;
 async function nidCheckPost(url, body, timeoutMs) {
-  const ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
-  const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs || NID_CHECK_TIMEOUT_MS) : null;
-  try {
-    const res = await fetch(url, {
-      method: 'POST',
-      headers: Object.assign({ 'Content-Type': 'application/json' },
-        (typeof deviceAuthHeaders === 'function' ? deviceAuthHeaders() : {})),
-      body: body === undefined ? undefined : JSON.stringify(body),
-      signal: ctrl ? ctrl.signal : undefined,
-    });
-    const payload = await res.json().catch(() => null);
-    return { httpOk: !!res.ok, status: res.status, payload };
-  } catch (_) {
-    // An abort is a timeout, not a network error — the user needs to
-    // know the check timed out (and can be retried), not that the
-    // network is down.
-    if (ctrl && ctrl.signal.aborted) return { httpOk: false, status: 0, payload: null, timedOut: true };
+  const r = await fcPanelFetch429(url, {
+    method: 'POST',
+    headers: Object.assign({ 'Content-Type': 'application/json' },
+      (typeof deviceAuthHeaders === 'function' ? deviceAuthHeaders() : {})),
+    body: body === undefined ? undefined : JSON.stringify(body),
+  }, { timeoutMs: timeoutMs || NID_CHECK_TIMEOUT_MS });
+  if (r.networkError || !r.res) {
+    if (r.timedOut) return { httpOk: false, status: 0, payload: null, timedOut: true };
     return { httpOk: false, status: 0, payload: null };
-  } finally {
-    if (timer) clearTimeout(timer);
   }
+  return { httpOk: !!r.res.ok, status: r.res.status, payload: r.payload };
 }
 
 // (v4.9.386) GET twin of nidCheckPost (e-Passport session status):
 // same timeout and device auth headers, no body, never cached.
 async function nidCheckGet(url) {
-  const ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
-  const timer = ctrl ? setTimeout(() => ctrl.abort(), NID_CHECK_TIMEOUT_MS) : null;
-  try {
-    const res = await fetch(url, {
-      method: 'GET',
-      cache: 'no-store',
-      headers: Object.assign({},
-        (typeof deviceAuthHeaders === 'function' ? deviceAuthHeaders() : {})),
-      signal: ctrl ? ctrl.signal : undefined,
-    });
-    const payload = await res.json().catch(() => null);
-    return { httpOk: !!res.ok, status: res.status, payload };
-  } catch (_) {
-    if (ctrl && ctrl.signal.aborted) return { httpOk: false, status: 0, payload: null, timedOut: true };
+  const r = await fcPanelFetch429(url, {
+    method: 'GET',
+    cache: 'no-store',
+    headers: Object.assign({},
+      (typeof deviceAuthHeaders === 'function' ? deviceAuthHeaders() : {})),
+  }, { timeoutMs: NID_CHECK_TIMEOUT_MS });
+  if (r.networkError || !r.res) {
+    if (r.timedOut) return { httpOk: false, status: 0, payload: null, timedOut: true };
     return { httpOk: false, status: 0, payload: null };
-  } finally {
-    if (timer) clearTimeout(timer);
   }
+  return { httpOk: !!r.res.ok, status: r.res.status, payload: r.payload };
 }
 function formatNidDobForEpassport(dob) {
   const pad = (n) => String(n).padStart(2, '0');
@@ -19253,16 +19337,20 @@ async function benefitCheckFetch(nid, dob, verificationType, isHead) {
   for (let attempt = 1; attempt <= 3; attempt++) {
     const withAuth = !!(last && last.status === 401 && !authTried);
     if (withAuth) authTried = true;
-    const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
-    let timedOut = false;
-    const timer = ctrl ? setTimeout(() => { timedOut = true; try { ctrl.abort(); } catch (_) {} }, 9000) : null;
-    try {
-      const res = await fetch(FC_URLS.api + '/api/v1/global/online-application/family-card-halnagad/eligibility', {
-        method: 'POST', credentials: withAuth ? 'include' : 'omit',
-        headers: { 'Content-Type': 'application/json', Accept: 'application/json' }, body: JSON.stringify(body),
-        ...(ctrl ? { signal: ctrl.signal } : {}),
-      });
-      const payload = await res.json().catch(() => null);
+    const r = await fcPanelFetch429(FC_URLS.api + '/api/v1/global/online-application/family-card-halnagad/eligibility', {
+      method: 'POST', credentials: withAuth ? 'include' : 'omit',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' }, body: JSON.stringify(body),
+    }, { timeoutMs: 9000 });
+    if (r.networkError || !r.res) {
+      const isTimeout = !!r.timedOut;
+      const err = r.error;
+      last = { status: 0, payload: null, attempts: attempt, auth: withAuth,
+        errorKind: isTimeout ? 'timeout' : 'network',
+        error: isTimeout ? 'server timeout' : ('network error: ' + String(err && err.message || err || '')) };
+      if (attempt >= 2) break;
+    } else {
+      const res = r.res;
+      const payload = r.payload;
       last = { status: res.status, payload, attempts: attempt, auth: withAuth,
         errorKind: (res.status >= 500 || res.status === 401) ? 'http' : '',
         error: (res.status >= 500 || res.status === 401)
@@ -19271,13 +19359,7 @@ async function benefitCheckFetch(nid, dob, verificationType, isHead) {
         && Date.now() - benefitStartedAt < 12000;
       const retryTransient = res.status >= 500 && attempt < 2;
       if (!retry401 && !retryTransient) break;
-    } catch (err) {
-      const isTimeout = timedOut || (err && (err.name === 'AbortError' || /abort|timeout/i.test(String(err.message || err))));
-      last = { status: 0, payload: null, attempts: attempt, auth: withAuth,
-        errorKind: isTimeout ? 'timeout' : 'network',
-        error: isTimeout ? 'server timeout' : ('network error: ' + String(err && err.message || err)) };
-      if (attempt >= 2) break;
-    } finally { if (timer) clearTimeout(timer); }
+    }
     await new Promise((resolve) => setTimeout(resolve, 600));
   }
   return classifyBenefitResult(last || { status: 0, payload: null, errorKind: 'network', error: 'network error' }, { isHead: isHead === true });
@@ -19692,38 +19774,30 @@ async function duplicateCheckFetch530(identity) {
   }
   let last = null;
   for (let attempt = 1; attempt <= 2; attempt++) {
-    const ctrl = typeof AbortController !== 'undefined'
-      ? new AbortController() : null;
-    let timedOut = false;
-    const timer = ctrl ? setTimeout(() => {
-      timedOut = true;
-      try { ctrl.abort(); } catch (_) {}
-    }, 9000) : null;
-    try {
-      const res = await fetch(FC_URLS.api
-        + '/api/v1/family-card/check-duplicate-family-id', {
-        method: 'POST', credentials: 'include',
-        headers: { 'Content-Type': 'application/json',
-          Accept: 'application/json' },
-        body: JSON.stringify(body),
-        ...(ctrl ? { signal: ctrl.signal } : {}),
-      });
-      const payload = await res.json().catch(() => null);
+    const r = await fcPanelFetch429(FC_URLS.api
+      + '/api/v1/family-card/check-duplicate-family-id', {
+      method: 'POST', credentials: 'include',
+      headers: { 'Content-Type': 'application/json',
+        Accept: 'application/json' },
+      body: JSON.stringify(body),
+    }, { timeoutMs: 9000 });
+    if (r.networkError || !r.res) {
+      const isTimeout = !!r.timedOut;
+      const err = r.error;
+      last = { status: 0, payload: null, attempts: attempt,
+        errorKind: isTimeout ? 'timeout' : 'network',
+        error: isTimeout ? 'server timeout'
+          : 'network error: ' + String((err && err.message) || err || '') };
+      if (attempt >= 2) break;
+    } else {
+      const res = r.res;
+      const payload = r.payload;
       last = { status: res.status, payload, attempts: attempt,
         errorKind: res.status >= 500 ? 'http' : '',
         error: res.status >= 500
           ? 'server HTTP ' + res.status : '' };
       if (!(res.status >= 500 && attempt < 2)) break;
-    } catch (err) {
-      const isTimeout = timedOut || (err
-        && (err.name === 'AbortError'
-          || /abort|timeout/i.test(String(err.message || err))));
-      last = { status: 0, payload: null, attempts: attempt,
-        errorKind: isTimeout ? 'timeout' : 'network',
-        error: isTimeout ? 'server timeout'
-          : 'network error: ' + String((err && err.message) || err) };
-      if (attempt >= 2) break;
-    } finally { if (timer) clearTimeout(timer); }
+    }
     await new Promise((resolve) => setTimeout(resolve, 600));
   }
   return classifyDuplicateResult530(last
@@ -40459,49 +40533,43 @@ async function fcRegistryFetch455(path, body, opts463) {
   const text = typeof body === 'string' ? body : JSON.stringify(body);
   let lastErr = null;
   for (let attempt = 1; attempt <= attempts; attempt++) {
-    const ctrl = (typeof AbortController !== 'undefined')
-      ? new AbortController() : null;
-    const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
-    if (ctrl && typeof o.onController === 'function') {
-      o.onController(ctrl);
-    }
-    try {
-      const res = await fetch(deviceBase() + path, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json',
-          ...deviceAuthHeaders() },
-        body: text,
-        signal: ctrl ? ctrl.signal : undefined,
-        cache: 'no-store',
-      });
-      const raw = await res.text().catch(() => '');
-      let payload = null;
-      try { payload = raw ? JSON.parse(raw) : null; } catch (_) {}
-      const out = { status: res.status, payload, attempt,
-        statusText: res.statusText || '',
-        rawSnippet: payload ? '' : String(raw || '').slice(0, 120) };
-      const retryable = res.status === 429 || res.status >= 500;
-      if (retryable && attempt < attempts
-          && !(payload && payload.code === 'id_conflict')) {
-        await new Promise((r) => setTimeout(r, attempt * backoffMs));
-        continue;
-      }
-      return out;
-    } catch (err) {
+    const r = await fcPanelFetch429(deviceBase() + path, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json',
+        ...deviceAuthHeaders() },
+      body: text,
+      cache: 'no-store',
+    }, {
+      timeoutMs,
+      onController: o.onController,
+      isCancelled: o.isSuperseded,
+    });
+    if (r.networkError || !r.res) {
+      const err = r.error || new Error(r.timedOut ? 'AbortError' : 'network error');
       lastErr = err;
       if (typeof o.isSuperseded === 'function'
           && o.isSuperseded()) throw err;
       if (attempt < attempts) {
-        await new Promise((r) => setTimeout(r, attempt * backoffMs));
+        await new Promise((r2) => setTimeout(r2, attempt * backoffMs));
         continue;
       }
       const e = new Error(fcRegistryReason463(
         err, timeoutMs, attempt, attempts));
       e.fcReason463 = e.message;
       throw e;
-    } finally {
-      if (timer) clearTimeout(timer);
     }
+    const res = r.res;
+    const payload = r.payload;
+    const out = { status: res.status, payload, attempt,
+      statusText: res.statusText || '',
+      rawSnippet: payload ? '' : String(r.raw || '').slice(0, 120) };
+    const retryable = res.status >= 500;
+    if (retryable && attempt < attempts
+        && !(payload && payload.code === 'id_conflict')) {
+      await new Promise((r2) => setTimeout(r2, attempt * backoffMs));
+      continue;
+    }
+    return out;
   }
   throw lastErr || new Error('family checker fetch failed');
 }

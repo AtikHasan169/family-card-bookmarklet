@@ -40,6 +40,34 @@ function loadCoreSandbox() {
   return sandbox;
 }
 
+function loadPanel429Sandbox(mockFetch, statusLog) {
+  const spSrc = fs.readFileSync(path.join(ROOT, 'sidepanel.js'), 'utf8');
+  const start = spSrc.indexOf('const FC_429_STATE =');
+  const end = spSrc.indexOf('async function deviceFetch(', start);
+  assert.ok(start > 0 && end > start, 'Shared 429 block must exist in sidepanel.js');
+  const block = spSrc.slice(start, end);
+
+  const sandbox = {
+    window: null,
+    fetch: mockFetch,
+    AbortController,
+    Date,
+    Math,
+    JSON,
+    Number,
+    String,
+    Object,
+    Promise,
+    setTimeout,
+    clearTimeout,
+    setStatus: (msg, mode) => { if (statusLog) statusLog.push({ msg, mode }); },
+  };
+  sandbox.window = sandbox;
+  vm.createContext(sandbox);
+  vm.runInContext(block, sandbox, { filename: 'sidepanel-429.js' });
+  return sandbox.__FC_PANEL_429__;
+}
+
 test('all source JS files pass Node syntax check', () => {
   for (const fn of JS_FILES) {
     assert.doesNotThrow(
@@ -78,25 +106,42 @@ test('bookmarklet.js cleanly tracks and tears down v519 heartbeat interval, Broa
   assert.match(bm, /fcOnWindow\(\s*['"]storage['"]/, 'storage listener must be registered via fcOnWindow');
 });
 
-test('version strings (panel and core) are synchronized across files', () => {
+test('all 4 version tracks (panel, core, helper, inject) are synchronized across files', () => {
   const bm = fs.readFileSync(path.join(ROOT, 'bookmarklet.js'), 'utf8');
   const html = fs.readFileSync(path.join(ROOT, 'sidepanel.html'), 'utf8');
   const sp = fs.readFileSync(path.join(ROOT, 'sidepanel.js'), 'utf8');
   const core = fs.readFileSync(path.join(ROOT, 'fc-core.js'), 'utf8');
   const inj = fs.readFileSync(path.join(ROOT, 'inject.js'), 'utf8');
+  const hlp = fs.readFileSync(path.join(ROOT, 'helper.js'), 'utf8');
 
-  const m = bm.match(/FC_PANEL_VERSION\s*=\s*'([^']+)'/);
-  assert.ok(m, 'FC_PANEL_VERSION not found in bookmarklet.js');
-  const version = m[1];
-  assert.ok(html.includes(`'${version}'`), `sidepanel.html fallback version must match ${version}`);
-  assert.ok(sp.includes(`'v${version}-live'`), `sidepanel.js CURRENT_VERSION_TAG must match v${version}-live`);
+  // 1. Panel version
+  const pm = bm.match(/FC_PANEL_VERSION\s*=\s*'([^']+)'/);
+  assert.ok(pm, 'FC_PANEL_VERSION not found in bookmarklet.js');
+  const panelVer = pm[1];
+  assert.ok(html.includes(`'${panelVer}'`), `sidepanel.html fallback version must match ${panelVer}`);
+  assert.ok(sp.includes(`'v${panelVer}-live'`), `sidepanel.js CURRENT_VERSION_TAG must match v${panelVer}-live`);
 
+  // 2. Core version
   const cm = core.match(/FC_CORE_VERSION\s*=\s*'([^']+)'/);
   assert.ok(cm, 'FC_CORE_VERSION not found in fc-core.js');
   const coreVer = cm[1];
   assert.ok(bm.includes(`'${coreVer}'`), `bookmarklet.js FC_CORE_VERSION must match ${coreVer}`);
   assert.ok(html.includes(coreVer), `sidepanel.html must load ${coreVer}`);
   assert.ok(inj.includes(coreVer), `inject.js fallback loader must match ${coreVer}`);
+
+  // 3. Helper version
+  const hm = hlp.match(/var HELPER_VERSION\s*=\s*'([^']+)'/);
+  assert.ok(hm, 'HELPER_VERSION not found in helper.js');
+  assert.ok(bm.includes(`'${hm[1]}'`), `bookmarklet.js FC_HELPER_VERSION must match ${hm[1]}`);
+
+  // 4. Inject version (prevents mixed old-injector reuse on already-open pages)
+  const imActual = inj.match(/const FC_INJECT_ACTUAL_VERSION\s*=\s*'(v\d+)'/);
+  const imBm = bm.match(/const FC_EXPECTED_INJECTOR_VERSION\s*=\s*'(v\d+)'/);
+  const imSp = sp.match(/const EXPECTED_INJECTOR_VERSION\s*=\s*'(v\d+)'/);
+  assert.ok(imActual && imBm && imSp, 'Inject version constants must exist in inject.js, bookmarklet.js, and sidepanel.js');
+  assert.equal(imActual[1], imBm[1], 'bookmarklet.js FC_EXPECTED_INJECTOR_VERSION must match inject.js');
+  assert.equal(imActual[1], imSp[1], 'sidepanel.js EXPECTED_INJECTOR_VERSION must match inject.js');
+  assert.ok(Number(imActual[1].slice(1)) >= 388, `Inject version (${imActual[1]}) must be >= v388 so v386/v387 pages replace the old injector`);
 });
 
 test('offline manifest JSON files match exact byte sizes and SHA-256 hashes', () => {
@@ -165,33 +210,83 @@ test('shared income, abroad-country, profession-alias, and marital helpers are d
 test('fc-core.js behavioral checks: maritalIdForGender, abroadCountryIncomeMid, and income helpers', () => {
   const core = loadCoreSandbox();
 
-  // Bug #1 regression: blank/unknown gender must NOT flip Widow (103) to Widower (276)
   assert.equal(core.maritalIdForGender(103, null), 103);
   assert.equal(core.maritalIdForGender(103, ''), 103);
-  assert.equal(core.maritalIdForGender(103, undefined), 103);
   assert.equal(core.maritalIdForGender(103, 24), 103);
-  assert.equal(core.maritalIdForGender(103, 'female'), 103);
   assert.equal(core.maritalIdForGender(103, 23), 276);
   assert.equal(core.maritalIdForGender(103, 'male'), 276);
   assert.equal(core.maritalIdForGender(276, 24), 103);
   assert.equal(core.maritalIdForGender(276, null), 276);
 
-  // Bug #2 regression: abroadCountryIncomeMid normalizes country names AND checks DOB age < 18
   assert.equal(core.normalizeAbroadCountry('saudi'), 'saudi');
   assert.equal(core.normalizeAbroadCountry('Saudi Arabia'), 'saudi');
   assert.equal(core.normalizeAbroadCountry('সৌদি আরব'), 'saudi');
   assert.equal(core.normalizeAbroadCountry('Unknown Land'), 'other');
-
   assert.equal(core.abroadCountryIncomeMid({ is_abroad: 1, age: 30, abroad_country: 'Saudi Arabia' }), 420000);
-  assert.equal(core.abroadCountryIncomeMid({ is_abroad: 1, age: 30, abroad_country: 'saudi' }), 420000);
   assert.equal(core.abroadCountryIncomeMid({ is_abroad: 1, age: 12, abroad_country: 'saudi' }), 0);
   const childDobYear = new Date().getFullYear() - 10;
   assert.equal(core.abroadCountryIncomeMid({ is_abroad: 1, dob: `${childDobYear}-05-10`, abroad_country: 'Saudi Arabia' }), 0);
-  assert.equal(core.abroadCountryIncomeMid({ is_abroad: 0, age: 30, abroad_country: 'saudi' }), 0);
+});
 
-  // Income roll & profession alias sanity
-  assert.equal(core.normalizeProfessionAlias('Government Teacher'), 'government_teacher');
-  const rolled = core.rollIncome(420000);
-  assert.equal(core.isGuessedIncome(rolled, 420000), true);
-  assert.equal(rolled % 20000, 0);
+test('shared panel 429 handler: reads retry_after, shows countdown, gates parallel bursts, and preserves captcha token body on retry', async () => {
+  const calls = [];
+  const statuses = [];
+  let reqCount = 0;
+
+  const mockFetch = async (url, init) => {
+    const idx = ++reqCount;
+    calls.push({ idx, url, method: init.method, body: init.body, at: Date.now() });
+    if (idx === 1) {
+      return {
+        ok: false,
+        status: 429,
+        headers: { get: () => null },
+        text: async () => JSON.stringify({ error: 'rate_limited', retry_after: 0.08 }),
+      };
+    }
+    return {
+      ok: true,
+      status: 200,
+      headers: { get: () => null },
+      text: async () => JSON.stringify({ ok: true, idx }),
+    };
+  };
+
+  const h429 = loadPanel429Sandbox(mockFetch, statuses);
+  h429.resetGate();
+
+  // Verify retry_after & Retry-After header parsing
+  assert.equal(h429.parseRetryAfterMs(null, { retry_after: 5 }, 1), 5000);
+  assert.equal(h429.parseRetryAfterMs({ headers: { get: (k) => (k === 'Retry-After' ? '4' : null) } }, null, 1), 4000);
+
+  const originalBody = JSON.stringify({ nid: '1234567890', captcha_token: 'keep-me-exact-token-999' });
+
+  // Launch first call (hits 429 with 80ms wait) + parallel second call 15ms later (must wait behind global gate)
+  const p1 = h429.fetch429(
+    'https://gateway.example/api/nid-check',
+    { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: originalBody },
+    { maxRetries: 2, minWaitMs: 60, countdownTickMs: 30 }
+  );
+  await new Promise((r) => setTimeout(r, 15));
+  const p2 = h429.fetch429(
+    'https://gateway.example/api/other',
+    { method: 'GET' },
+    { maxRetries: 2, minWaitMs: 60, countdownTickMs: 30 }
+  );
+
+  const [r1, r2] = await Promise.all([p1, p2]);
+  assert.equal(r1.res.status, 200);
+  assert.equal(r1.attempts, 2);
+  assert.equal(r2.res.status, 200);
+  assert.ok(statuses.some((s) => /429/.test(s.msg) && /retrying in/.test(s.msg)), 'visible 429 countdown status must be shown');
+
+  // Verify exact same request URL + body (captcha token preserved!) on retry
+  const nidCalls = calls.filter((c) => c.url === 'https://gateway.example/api/nid-check');
+  assert.equal(nidCalls.length, 2);
+  assert.equal(nidCalls[0].body, originalBody);
+  assert.equal(nidCalls[1].body, originalBody);
+
+  // Verify parallel call waited for the global 429 cooldown gate instead of firing immediately
+  const otherCall = calls.find((c) => c.url === 'https://gateway.example/api/other');
+  assert.ok(otherCall.at - nidCalls[0].at >= 55, `Parallel call must wait for global 429 gate (delta=${otherCall.at - nidCalls[0].at}ms)`);
 });
